@@ -1,0 +1,10 @@
+# Re-applies the devnet's firewall (spq-firewall.service) if it is running: puts its chains back first
+# in PREROUTING, and their rules back, should anything have moved or flushed them. Started by
+# spq-firewall-refresh.timer. Does nothing when spq-firewall is stopped.
+[Unit]
+Description=Re-apply the Starknet L1 devnet firewall
+After=spq-firewall.service
+
+[Service]
+Type=oneshot
+ExecStart=/bin/systemctl try-reload-or-restart --no-block spq-firewall.service

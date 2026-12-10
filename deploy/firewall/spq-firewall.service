@@ -1,6 +1,9 @@
 # Applies deploy/firewall/vps.sh at boot, after Docker and Tailscale have written their own rules.
-# Install (root): copy vps.sh to /usr/local/sbin/spq-firewall.sh, this file to
-# /etc/systemd/system/, set TAILSCALE_IP below, then `systemctl enable --now spq-firewall`.
+# Install (root): copy vps.sh to /usr/local/sbin/spq-firewall.sh, this file and the two
+# spq-firewall-refresh.* units to /etc/systemd/system/, set both addresses below, then
+# `systemctl enable --now spq-firewall spq-firewall-refresh.timer`.
+# To apply a change without a moment unprotected: `systemctl daemon-reload && systemctl reload spq-firewall`
+# (a restart would remove the rules, then add them back).
 # On the miner's host, use miner-host.sh and VPS_TAILSCALE_IP instead.
 [Unit]
 Description=Firewall rules of the Starknet L1 devnet stack
@@ -11,7 +14,9 @@ Wants=docker.service
 Type=oneshot
 RemainAfterExit=yes
 Environment=TAILSCALE_IP=100.x.y.z
+Environment=MINER_TAILSCALE_IP=100.x.y.z
 ExecStart=/bin/sh /usr/local/sbin/spq-firewall.sh
+ExecReload=/bin/sh /usr/local/sbin/spq-firewall.sh
 ExecStop=/bin/sh /usr/local/sbin/spq-firewall.sh --remove
 
 [Install]

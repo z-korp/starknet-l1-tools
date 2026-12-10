@@ -53,6 +53,7 @@ is outside this repository.
 |---|---|
 | Connect to a producer's peer port from anywhere but the tailnet | The relays are published on the VPS's Tailscale address only, and the host firewall drops any packet aimed at them that did not come in on `tailscale0` (Docker's DNAT matches the destination, not the interface). |
 | Out-mine our miner and rewrite the chain (our difficulty is tiny) | Only the tailnet can reach the relays, and the tailnet ACL must allow them from the miner's host only. |
+| Reach the VPS's services, or the relays, from another tailnet device | Shields-up is off (it would refuse the miner too). In its place, the host firewall accepts from `tailscale0` only replies, ICMP, and new connections from `MINER_TAILSCALE_IP` to the relays' ports, and nothing new over the tailnet's IPv6. The rule is in `mangle` PREROUTING because the relays' ports are DNATed and forwarded, out of INPUT's reach. The service refuses to start without the miner's address, and a timer puts the rules back every minute (tested with a simulated tailnet peer). |
 | Use a compromised relay to go anywhere | The firewall lets the relays' bridge (`spq-miner`) open no connection at all. |
 | Reach the miner's host, its LAN or the tailnet from the miner | On the miner's host, `deploy/firewall/miner-host.sh` lets the miner's bridge reach the relays' address and ports and nothing else: not the host, not its LAN, not the rest of the tailnet, not the Internet (tested). The miner publishes no port and runs non-root, read only, no capabilities, 0.25 CPU. |
 | Start a miner on the VPS by mistake | `deploy/miner/compose.yml` starts nothing without `--profile miner-host` and `MINER_HOST` set; `deploy/compose.yml` runs no `miner` command. |
@@ -85,7 +86,8 @@ is outside this repository.
 1. **The host firewall is not optional.** Without `deploy/firewall/vps.sh` (and `miner-host.sh` on the miner's
    host), the protections above that mention it do not exist. It needs root. Its rules sit in a chain of their
    own in the `mangle` table, which Docker and Tailscale do not rewrite; the systemd unit applies them at every
-   boot, and they must be checked (`iptables -t mangle -S SPQ-GUARD`) after any firewall reload.
+   boot, and a timer re-applies them every minute. On the VPS, they also replace Tailscale's shields-up: if the
+   service is stopped, the tailnet reaches the host's services.
 2. **Whoever controls the stack's account controls Docker**, which is root on the host. The account must be
    dedicated to the stack and hold nothing else.
 3. **Peer protocol.** No authentication or encryption upstream: the tailnet ACL is the only control on who may

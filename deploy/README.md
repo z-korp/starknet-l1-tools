@@ -50,7 +50,11 @@ every bridge. The host firewall in `deploy/firewall/` does that, and is part of 
 - cloudflared may only reach Cloudflare's tunnel ports (tcp 7844 and 443, udp 7844), never a private, CGNAT
   (tailnet) or link-local address;
 - the relays never open a connection;
-- the relays' ports only accept traffic that came in on `tailscale0`.
+- the relays' ports only accept traffic that came in on `tailscale0`;
+- from the tailnet, only the miner's host may open a connection, and only to the relays (IPv4); nothing at all
+  over the tailnet's IPv6. Tailscale's shields-up would refuse the miner too, so it must be off
+  (`tailscale set --shields-up=false`): this rule replaces it, and nothing else on the tailnet, including an
+  administrator's own devices, reaches the VPS's services through Tailscale.
 
 It was tested on a Docker host: before it, every container reached a service bound on the host's `0.0.0.0`;
 after it, none did, and the chain, the explorer and the wallet worked as before.
@@ -166,11 +170,17 @@ image the same way.
    - that no `cert.pem` is present;
    - each loaded image;
    - the wallet image is built for these hostnames.
-6. **Host firewall** (root): install `deploy/firewall/vps.sh` as `/usr/local/sbin/spq-firewall.sh` and
-   `deploy/firewall/spq-firewall.service` in `/etc/systemd/system/`, set `TAILSCALE_IP` in the unit, then
-   `systemctl enable --now spq-firewall`. Check with `iptables -t mangle -S SPQ-GUARD`.
-7. **Tailscale:** the tailnet ACL lets the miner's host, and only it, reach `$TAILSCALE_IP:9000-9001/tcp`.
-   No other rule from the VPS's tag towards the miner's host.
+6. **Host firewall** (root): install `deploy/firewall/vps.sh` as `/usr/local/sbin/spq-firewall.sh`, and
+   `deploy/firewall/spq-firewall.service`, `spq-firewall-refresh.service` and `spq-firewall-refresh.timer` in
+   `/etc/systemd/system/`. Set `TAILSCALE_IP` and `MINER_TAILSCALE_IP` in the unit (it refuses to start
+   without them), then `systemctl enable --now spq-firewall spq-firewall-refresh.timer`. The timer re-applies
+   the rules every minute, so they stay first even if something rewrites the mangle table. Apply a later
+   change with `systemctl daemon-reload && systemctl reload spq-firewall`: the chain is replaced atomically,
+   while a restart would leave the host unprotected for a moment. Check with
+   `iptables -t mangle -S SPQ-GUARD` (18 lines) and `ip6tables -t mangle -S SPQ-GUARD` (4 lines).
+7. **Tailscale:** shields-up off on the VPS (`tailscale set --shields-up=false`; the firewall above takes its
+   place). The tailnet ACL lets the miner's host, and only it, reach `$TAILSCALE_IP:9000-9001/tcp`. No other
+   rule from the VPS's tag towards the miner's host.
 8. **On the miner's host**: copy `deploy/miner/` and fill `deploy/miner/.env` from `.env.example`, with the
    same chain values, and install `deploy/firewall/miner-host.sh` the same way (with `VPS_TAILSCALE_IP`): the
    miner's bridge may then reach the relays and nothing else (not the host, its LAN or the rest of the
