@@ -10,7 +10,8 @@
 [Unit]
 Description=Firewall rules of the Starknet L1 devnet stack
 DefaultDependencies=no
-After=systemd-modules-load.service local-fs.target
+# After the host's own firewall loaders: netfilter-persistent restores whole tables, ufw rewrites its own.
+After=systemd-modules-load.service local-fs.target netfilter-persistent.service ufw.service
 Wants=network-pre.target
 Before=network-pre.target tailscaled.service docker.service shutdown.target
 Conflicts=shutdown.target
@@ -18,6 +19,8 @@ Conflicts=shutdown.target
 [Service]
 Type=oneshot
 RemainAfterExit=yes
+# The network waits for this unit: a stuck iptables must not hold back the network and SSH.
+TimeoutStartSec=30s
 Environment=TAILSCALE_IP=100.x.y.z
 Environment=MINER_TAILSCALE_IP=100.x.y.z
 # Its output, errors included, at warning; the manager's routine lines (two a minute, from the timer) are left out.
