@@ -1,10 +1,16 @@
-# Re-applies the devnet's firewall (spq-firewall.service) if it is running: puts its chains back first
-# in PREROUTING, and their rules back, should anything have moved or flushed them. Started by
-# spq-firewall-refresh.timer. Does nothing when spq-firewall is stopped.
+# Re-applies the devnet's firewall (spq-firewall.service): puts its chains back first in PREROUTING,
+# and their rules back, should anything have moved or flushed them. Started by
+# spq-firewall-refresh.timer.
+# - spq-firewall running: reload it (the chains are replaced atomically).
+# - spq-firewall failed: start it again; if that fails too, this unit fails, loudly, every minute
+#   (`systemctl --failed`, `journalctl -p err`).
+# - spq-firewall stopped on purpose: nothing.
 [Unit]
 Description=Re-apply the Starknet L1 devnet firewall
 After=spq-firewall.service
 
 [Service]
 Type=oneshot
-ExecStart=/bin/systemctl try-reload-or-restart --no-block spq-firewall.service
+# Only warnings and errors in the journal, not two lines a minute when all is well.
+LogLevelMax=warning
+ExecStart=/bin/sh -c 'if systemctl -q is-failed spq-firewall.service; then echo "<4>spq-firewall had failed, starting it again"; exec systemctl restart spq-firewall.service; fi; exec systemctl try-reload-or-restart spq-firewall.service'

@@ -1,22 +1,31 @@
-# Applies deploy/firewall/vps.sh at boot, after Docker and Tailscale have written their own rules.
+# Applies deploy/firewall/vps.sh at boot, before the network, Tailscale and Docker come up, and takes
+# it out only after they have stopped: no moment where tailscale0 or a container runs unfiltered.
 # Install (root): copy vps.sh to /usr/local/sbin/spq-firewall.sh, this file and the two
 # spq-firewall-refresh.* units to /etc/systemd/system/, set both addresses below, then
 # `systemctl enable --now spq-firewall spq-firewall-refresh.timer`.
-# To apply a change without a moment unprotected: `systemctl daemon-reload && systemctl reload spq-firewall`
-# (a restart would remove the rules, then add them back).
+# To apply a change, or a new vps.sh, to a running firewall without a moment unprotected:
+# `systemctl daemon-reload && systemctl reload spq-firewall` (a restart would remove the rules, then
+# add them back; `enable --now` does nothing to a unit that is already active).
 # On the miner's host, use miner-host.sh and VPS_TAILSCALE_IP instead.
 [Unit]
 Description=Firewall rules of the Starknet L1 devnet stack
-After=docker.service tailscaled.service
-Wants=docker.service
+DefaultDependencies=no
+After=systemd-modules-load.service local-fs.target
+Wants=network-pre.target
+Before=network-pre.target tailscaled.service docker.service shutdown.target
+Conflicts=shutdown.target
 
 [Service]
 Type=oneshot
 RemainAfterExit=yes
 Environment=TAILSCALE_IP=100.x.y.z
 Environment=MINER_TAILSCALE_IP=100.x.y.z
+# Its output, errors included, at warning; the manager's routine lines (two a minute, from the timer) are left out.
+SyslogLevel=warning
+LogLevelMax=notice
 ExecStart=/bin/sh /usr/local/sbin/spq-firewall.sh
-ExecReload=/bin/sh /usr/local/sbin/spq-firewall.sh
+# The refresh timer reloads every minute: print the rules only when they are first applied.
+ExecReload=/bin/sh -c 'exec /bin/sh /usr/local/sbin/spq-firewall.sh >/dev/null'
 ExecStop=/bin/sh /usr/local/sbin/spq-firewall.sh --remove
 
 [Install]

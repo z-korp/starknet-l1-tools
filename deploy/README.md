@@ -173,8 +173,10 @@ image the same way.
 6. **Host firewall** (root): install `deploy/firewall/vps.sh` as `/usr/local/sbin/spq-firewall.sh`, and
    `deploy/firewall/spq-firewall.service`, `spq-firewall-refresh.service` and `spq-firewall-refresh.timer` in
    `/etc/systemd/system/`. Set `TAILSCALE_IP` and `MINER_TAILSCALE_IP` in the unit (it refuses to start
-   without them), then `systemctl enable --now spq-firewall spq-firewall-refresh.timer`. The timer re-applies
-   the rules every minute, so they stay first even if something rewrites the mangle table. Apply a later
+   without them), then `systemctl enable --now spq-firewall spq-firewall-refresh.timer`. The rules go in
+   before the network, Tailscale and Docker start, and come out only after they stop. The timer re-applies
+   them every minute, so they stay first even if something rewrites the mangle table; if the service has
+   failed, it starts it again, and logs an error each minute while that fails. When all is well, nothing is logged. Apply a later
    change with `systemctl daemon-reload && systemctl reload spq-firewall`: the chain is replaced atomically,
    while a restart would leave the host unprotected for a moment. Check with
    `iptables -t mangle -S SPQ-GUARD` (18 lines) and `ip6tables -t mangle -S SPQ-GUARD` (4 lines).
