@@ -1,5 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
-import { RpcError, type Block, type Call, type Hex, type SpqClient, GAS, txGas, feeSplit } from "@zkorp/spq-client";
+import { RpcError, type Block, type Call, type FeeReceipt, type Hex, type SpqClient, GAS, txGas, feeSplit } from "@zkorp/spq-client";
 import { tx } from "./db.ts";
 
 export type Node = Pick<SpqClient, "tip" | "batch">;
@@ -81,29 +81,59 @@ function now() {
   return Math.floor(Date.now() / 1000);
 }
 
+function readReceipts(block: Block): FeeReceipt[] | undefined {
+  const { receipts, transactions, tx_hashes } = block;
+  if (receipts === undefined) return undefined;
+  if (!Array.isArray(receipts) || !transactions || receipts.length !== tx_hashes.length || receipts.length !== transactions.length) {
+    throw new Error(`receipt count does not match the transaction list in ${block.hash}`);
+  }
+  let gas = 0;
+  for (const [i, receipt] of receipts.entries()) {
+    const body = transactions[i];
+    if (body.hash !== tx_hashes[i] || !receipt || !Number.isSafeInteger(receipt.gas) || receipt.gas <= 0) {
+      throw new Error(`invalid receipt at position ${i} in ${block.hash}`);
+    }
+    const split = feeSplit(receipt.gas, body.price, body.priority, block.base_price);
+    if (receipt.burned !== String(split.burned) || receipt.priority_fee !== String(split.priority)) {
+      throw new Error(`receipt fees disagree with the inclusion price at position ${i} in ${block.hash}`);
+    }
+    gas += receipt.gas;
+  }
+  if (gas !== block.gas) throw new Error(`receipt gas does not add up to the header in ${block.hash}`);
+  return receipts;
+}
+
 function storeBlock(db: DatabaseSync, block: Block) {
-  // A block seen before (orphaned, now back on the chain) keeps its rows.
+  const receipts = readReceipts(block);
+  // If a former orphan returns with receipts, it may have previously lacked bodies or fees.
   const back = db.prepare("UPDATE blocks SET canonical = 1 WHERE hash = ?").run(block.hash);
-  if (back.changes) return;
+  if (back.changes && !receipts) return;
 
   const txs = block.transactions ?? [];
-  const gases = txGases(db, block);
+  const gases = receipts ? null : txGases(db, block);
   let priorityTotal: bigint | null = 0n;
   db.prepare(
     `INSERT INTO blocks (hash, height, parent_hash, timestamp, gas, base_price, reward_address, tx_list_commitment,
-       tx_count, burned, priority_fees, canonical, seen_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 1, ?)`,
+       tx_count, burned, priority_fees, canonical, seen_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 1, ?)
+       ON CONFLICT(hash) DO NOTHING`,
   ).run(
     block.hash, block.height, block.parent_hash, block.timestamp, block.gas, block.base_price, block.reward_address,
     block.tx_list_commitment, block.tx_hashes.length, (BigInt(block.base_price) * BigInt(block.gas)).toString(), now(),
   );
   const insertTx = db.prepare(
     `INSERT INTO txs (hash, block_hash, position, sender, nonce, price, priority, definition, total_amount, gas, min_gas,
-       fee_burned, fee_priority) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       fee_burned, fee_priority) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(hash, block_hash) DO UPDATE SET gas=excluded.gas, fee_burned=excluded.fee_burned, fee_priority=excluded.fee_priority`,
   );
-  const insertTransfer = db.prepare("INSERT INTO transfers (tx_hash, block_hash, idx, recipient, amount) VALUES (?, ?, ?, ?, ?)");
+  const insertTransfer = db.prepare(
+    "INSERT INTO transfers (tx_hash, block_hash, idx, recipient, amount) VALUES (?, ?, ?, ?, ?) ON CONFLICT(tx_hash, block_hash, idx) DO NOTHING",
+  );
   txs.forEach((t, position) => {
-    const gas = gases?.[position] ?? null;
-    const fees = gas === null ? null : feeSplit(gas, t.price, t.priority, block.base_price);
+    const receipt = receipts?.[position];
+    const gas = receipt?.gas ?? gases?.[position] ?? null;
+    const fees = receipt
+      ? { burned: BigInt(receipt.burned), priority: BigInt(receipt.priority_fee) }
+      : gas === null ? null : feeSplit(gas, t.price, t.priority, block.base_price);
     if (fees === null) priorityTotal = null;
     else if (priorityTotal !== null) priorityTotal += fees.priority;
     const total = t.transfers.reduce((s, x) => s + BigInt(x.amount), 0n);
@@ -119,7 +149,7 @@ function storeBlock(db: DatabaseSync, block: Block) {
 }
 
 /**
- * Each transaction's gas, or null where the index cannot tell. The API gives only the block's
+ * Each transaction's gas, or null where the index cannot tell. Without receipts the API gives only the block's
  * total; a transaction's gas depends on how many recipients had no record yet (GAS.recordCreate
  * each). The block's gas says how many records it created; we give them to the transactions
  * whose recipients the index has never seen, and only when that is unambiguous.

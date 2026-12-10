@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import type { Block, Call, Hex, TxBody } from "@zkorp/spq-client";
+import type { Block, Call, FeeReceipt, Hex, TxBody } from "@zkorp/spq-client";
 import { txGas } from "@zkorp/spq-client";
 import { openDb } from "./db.ts";
 import { syncOnce, type Node } from "./sync.ts";
@@ -124,4 +124,66 @@ test("a record created in a block is charged to the one transaction that can hav
   await syncOnce(db, fakeNode({ blocks }));
   assert.equal((q.transaction(db, h("t2")) as any).gas, 53_048);
   assert.equal((q.transaction(db, h("t3")) as any).gas, 73_048);
+});
+
+test("inclusion receipts resolve two otherwise ambiguous transfers over a reorg", async () => {
+  const db = openDb(":memory:");
+  const genesis = chain("gen", null, [[]]);
+  const first = tx("new", ALICE, h("alice-target"), "10");
+  first.price = "5"; // At a base price of four, only one of the offered three goes to the producer.
+  const second = tx("existing", BOB, h("bob-target"), "20");
+  const [parent] = chain("parent", genesis[0], [[]]);
+  parent.reward_address = second.transfers[0].recipient;
+  const [block] = chain("original", parent, [[first, second]]);
+  block.gas = 126_096;
+  const state = { blocks: [...genesis, parent, block] };
+  await syncOnce(db, fakeNode(state));
+  assert.equal((q.transaction(db, first.hash) as any).gas, null);
+  assert.equal((q.transaction(db, second.hash) as any).gas, null);
+
+  // The replacement includes the same transfers with different pre-block account existence.
+  const [otherParent] = chain("other-parent", genesis[0], [[]]);
+  otherParent.reward_address = first.transfers[0].recipient;
+  const [replacement] = chain("replacement", otherParent, [[first, second]]);
+  replacement.gas = block.gas;
+  replacement.receipts = [
+    { gas: 53_048, burned: "212192", priority_fee: "53048" },
+    { gas: 73_048, burned: "292192", priority_fee: "219144" },
+  ];
+  state.blocks = [...genesis, otherParent, replacement];
+  await syncOnce(db, fakeNode(state));
+  assert.equal((q.transaction(db, first.hash) as any).gas, 53_048);
+
+  block.receipts = [
+    { gas: 73_048, burned: "292192", priority_fee: "73048" },
+    { gas: 53_048, burned: "212192", priority_fee: "159144" },
+  ];
+  state.blocks = [...genesis, parent, block];
+  await syncOnce(db, fakeNode(state));
+  for (const [i, body] of [first, second].entries()) {
+    const row = q.transaction(db, body.hash) as any;
+    const receipt: FeeReceipt = block.receipts[i];
+    assert.deepEqual([row.block_hash, row.gas, row.fee_burned, row.fee_priority],
+      [block.hash, receipt.gas, receipt.burned, receipt.priority_fee]);
+  }
+  assert.equal(db.prepare("SELECT priority_fees FROM blocks WHERE hash = ?").get(block.hash)?.priority_fees, "232192");
+  db.close();
+});
+
+test("inconsistent receipt batches cannot replace the indexed chain", async () => {
+  const db = openDb(":memory:");
+  const genesis = chain("gen", null, [[]]);
+  const [original] = chain("old", genesis[0], [[]]);
+  const [next] = chain("next", genesis[0], [[tx("t", ALICE, BOB, "1")]]);
+  await syncOnce(db, fakeNode({ blocks: [...genesis, original] }));
+  for (const [receipts, message] of [
+    [[], /receipt count/],
+    [[{ gas: 1, burned: "4", priority_fee: "3" }], /add up/],
+    [[{ gas: 53_048, burned: "0", priority_fee: "159144" }], /receipt fees/],
+  ] as const) {
+    next.receipts = [...receipts];
+    await assert.rejects(syncOnce(db, fakeNode({ blocks: [...genesis, next] })), message);
+    assert.equal(db.prepare("SELECT hash FROM blocks WHERE canonical = 1 AND height = 1").get()?.hash, original.hash);
+  }
+  db.close();
 });

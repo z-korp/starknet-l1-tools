@@ -103,8 +103,11 @@ docker exec -u 0 spq-devnet sh -c 'apt-get -qq update && apt-get -qq install -y 
 
 ## What the explorer shows, and what it cannot show yet
 
-- Fees burned per block (gas × base price, exact). Burned and priority fees per transaction, computed with the
-  node's gas schedule and shown only when they add up exactly to the block's gas; otherwise "n/a".
+- Fees burned per block (gas × base price). When a node supplies transaction receipts, the explorer shows
+  the gas, burned fee and producer tip from each inclusion. On older nodes it infers fees only when the
+  block total and known account history determine the split. Ambiguous values appear as "n/a".
+  To populate older, already indexed blocks after switching to a receipt-capable node, point `INDEXER_DB`
+  at a new database and index again from the desired height.
 - Reorgs seen by the indexer, orphaned blocks and transactions, competing blocks at one height.
 - Not exposed by the node API, so shown as such: the Bitcoin AuxPoW seal, work, the proven height, signatures.
 - Delayed transfers, watchtower alerts and account rules: a place on the account page, not run by the node yet.

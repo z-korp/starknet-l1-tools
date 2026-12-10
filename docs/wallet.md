@@ -62,9 +62,9 @@ on a development machine (Windows 11, x86-64). Five signatures per scheme, one-r
 
 1. **Account history**: no method. It takes our indexer (`apps/indexer`, `GET /api/account/:addr`) or a
    node-side `spq_getAccountTransactions`.
-2. **Actual fee of an included transaction**: the node returns only the block's total gas. A wallet can compute
-   the gas *before* sending (`spq_getAccount(recipient).exists` gives the number of records created), but cannot
-   read back what it paid. A receipt (`gas`, `burned`, `priority_fee`) in `spq_getTransactionStatus` would do.
+2. **Actual fee of an included transaction**: the wallet displays `receipt.gas`, `receipt.burned`, and
+   `receipt.priority_fee` when the node supplies them in `spq_getTransactionStatus`. A status change after
+   a reorg clears the old receipt. Nodes exposing only the block gas still support the pre-send fee preview.
 3. **Notifications**: no subscription (WebSocket/SSE) to new blocks or to a transaction's status; the wallet
    polls every few seconds.
 4. **Fee estimation**: only `next_base_price`. Nothing on usual priorities or pool fill; a `spq_getFeeHistory`

@@ -1,6 +1,6 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { SpqClient, RpcError, isHash, type Account, type Hex, type NetworkInfo, type Tip } from "@zkorp/spq-client";
+import { SpqClient, RpcError, isHash, type Account, type FeeReceipt, type Hex, type NetworkInfo, type Tip } from "@zkorp/spq-client";
 import { newMnemonic, checkMnemonic, deriveSeed, sealVault, openVault, WrongPassword, type VaultFile } from "@zkorp/spq-wallet-core";
 import { Signer } from "@/lib/signer";
 
@@ -25,7 +25,7 @@ function loadVault(): VaultFile | null {
   }
 }
 
-type Sent = { hash: Hex; to: string; amount: string; status: string; depth?: number; height?: number };
+type Sent = { hash: Hex; to: string; amount: string; status: string; depth?: number; height?: number; receipt?: FeeReceipt };
 
 export function Wallet() {
   const [net, setNet] = useState<NetworkInfo | null>(null);
@@ -203,17 +203,28 @@ function Account({ net, address, signer }: { net: NetworkInfo; address: Hex; sig
   useEffect(() => {
     const open = sent.filter((s) => !(s.status === "included" && (s.depth ?? 0) >= SAFE_DEPTH));
     if (!open.length) return;
+    let active = true;
     const id = setInterval(async () => {
       const updates = await Promise.all(open.map((s) => node.transactionStatus(s.hash).catch(() => null)));
+      if (!active) return;
       setSent((list) =>
         list.map((s) => {
           const u = updates[open.findIndex((o) => o.hash === s.hash)];
           if (!u) return s;
-          return { ...s, status: u.status, depth: "depth" in u ? u.depth : undefined, height: "height" in u ? u.height : undefined };
+          return {
+            ...s,
+            status: u.status,
+            depth: u.status === "included" ? u.depth : undefined,
+            height: u.status === "included" ? u.height : undefined,
+            receipt: u.status === "included" ? u.receipt : undefined,
+          };
         }),
       );
     }, 2000);
-    return () => clearInterval(id);
+    return () => {
+      active = false;
+      clearInterval(id);
+    };
   }, [sent]);
 
   const faucet = async () => {
@@ -261,7 +272,14 @@ function Account({ net, address, signer }: { net: NetworkInfo; address: Hex; sig
               <tr key={s.hash}>
                 <td><a className="mono" href={`${EXPLORER_URL}/tx/${s.hash}`} target="_blank" rel="noreferrer">{short(s.hash)}</a></td>
                 <td className="num">{fmt(s.amount)}</td>
-                <td><StatusPill s={s} /></td>
+                <td>
+                  <StatusPill s={s} />
+                  {s.receipt && (
+                    <div className="note">
+                      {fmt(String(s.receipt.gas))} gas · {fmt(s.receipt.burned)} burned · {fmt(s.receipt.priority_fee)} producer tip (base units)
+                    </div>
+                  )}
+                </td>
               </tr>
             ))}</tbody></table>
           )}

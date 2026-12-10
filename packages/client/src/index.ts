@@ -41,10 +41,17 @@ export interface Account {
   pool_tx: Hex | null;
 }
 
+/** Fees paid at inclusion. Both amounts are in the chain's base units. */
+export interface FeeReceipt {
+  gas: number;
+  burned: Decimal;
+  priority_fee: Decimal;
+}
+
 export type TxStatus =
   | { tip: TipRef; status: "unknown" | "waiting" }
   | { tip: TipRef; status: "pool"; price_below_base: boolean }
-  | { tip: TipRef; status: "included"; block_hash: Hex; height: number; position: number; depth: number };
+  | { tip: TipRef; status: "included"; block_hash: Hex; height: number; position: number; depth: number; receipt?: FeeReceipt };
 
 export interface SubmitResult {
   hash: Hex;
@@ -78,6 +85,8 @@ export interface Block {
   tx_hashes: Hex[];
   /** Present when asked with `bodies: true`; `null` if the node does not hold every body. */
   transactions?: TxBody[] | null;
+  /** When available, one receipt per tx_hash, in the same order. */
+  receipts?: FeeReceipt[];
 }
 
 export type BlockId = Hex | number | "latest";
