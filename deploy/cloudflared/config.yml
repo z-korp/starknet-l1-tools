@@ -1,0 +1,13 @@
+# Ingress of the devnet's tunnel. The tunnel is managed locally (created with `cloudflared tunnel
+# create`), so this file, not the Cloudflare dashboard, routes its hostnames. The tunnel id and its
+# credentials file come from deploy/compose.yml; the account's cert.pem never goes on the server.
+# These hostnames must match SPQ_EXPLORER_HOST, SPQ_WALLET_HOST and SPQ_RPC_HOST in deploy/.env.
+no-autoupdate: true
+ingress:
+  - hostname: l1.cdn-zkorp.xyz
+    service: http://explorer:3000
+  - hostname: l1-wallet.cdn-zkorp.xyz
+    service: http://wallet:8080
+  - hostname: l1-rpc.cdn-zkorp.xyz
+    service: http://gateway:8080
+  - service: http_status:404

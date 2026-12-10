@@ -20,6 +20,7 @@ x-hardened: &hardened
 x-node: &node
   <<: *hardened
   image: ${SPQ_NODE_IMAGE:?ghcr.io/z-korp/spq-node@sha256:...}
+  pull_policy: ${SPQ_PULL_POLICY:-missing}
   entrypoint: ["/usr/local/bin/spq-devnet"]
   user: "10001:10001"
   networks: [p2p]
@@ -76,6 +77,7 @@ services:
   indexer:
     <<: *hardened
     image: ${SPQ_INDEXER_IMAGE:?}
+    pull_policy: ${SPQ_PULL_POLICY:-missing}
     environment: { SPQ_RPC_URL: "http://api:9545/v0", POLL_MS: "2000" }
     volumes: ["indexer:/data"]
     networks: [rpc]
@@ -87,10 +89,13 @@ services:
   gateway:
     <<: *hardened
     image: ${SPQ_GATEWAY_IMAGE:?}
+    pull_policy: ${SPQ_PULL_POLICY:-missing}
     environment:
       NODE_URL: "http://api:9545/v0"
       INDEXER_URL: "http://indexer:8787"
       FAUCET_MAX_AMOUNT: "${SPQ_FAUCET_MAX_AMOUNT:-1000000000}"
+      # Browsers may call the RPC from the wallet's origin only.
+      ALLOW_ORIGIN: "https://${SPQ_WALLET_HOST:?}"
     networks: [rpc, edge]
     depends_on: [api, indexer]
     cpus: 0.1
@@ -99,6 +104,7 @@ services:
   explorer:
     <<: *hardened
     image: ${SPQ_EXPLORER_IMAGE:?}
+    pull_policy: ${SPQ_PULL_POLICY:-missing}
     environment: { SPQ_RPC_URL: "http://api:9545/v0", INDEXER_URL: "http://indexer:8787" }
     tmpfs: ["/tmp:size=16m", "/app/apps/explorer/.next/cache:size=32m,uid=1000"]
     networks: [rpc, edge]
@@ -109,22 +115,27 @@ services:
   wallet:
     <<: *hardened
     image: ${SPQ_WALLET_IMAGE:?}
+    pull_policy: ${SPQ_PULL_POLICY:-missing}
     tmpfs: ["/tmp:size=8m", "/data:size=8m,uid=65534", "/config:size=8m,uid=65534"]
     networks: [edge]
     cpus: 0.03
     mem_limit: 64m
 
-  # The only way out to the Internet. Its public hostnames are set on the tunnel in Cloudflare
-  # (deploy/README.md): explorer:3000, wallet:8080, gateway:8080. It reaches nothing else: it is
-  # not on the p2p or rpc networks, and the host firewall (deploy/firewall) lets it talk to
-  # Cloudflare's tunnel ports only. The token is a file, never an environment variable (which
-  # `docker inspect` and /proc would show).
+  # The only way out to the Internet. A locally managed tunnel: its routes are the versioned
+  # deploy/cloudflared/config.yml (explorer:3000, wallet:8080, gateway:8080, then 404), and it
+  # authenticates with the tunnel's credentials file, mounted read only. The account's cert.pem is
+  # never on the server. It reaches nothing else: it is not on the p2p or rpc networks, and the
+  # host firewall (deploy/firewall) lets it talk to Cloudflare's tunnel ports only.
   cloudflared:
     <<: *hardened
     image: cloudflare/cloudflared:2026.11.1@sha256:e613aadbc2d9511785d2e67a86b0c8ac18dd63a3f9af0d06faf04cbfdcb35f2d
-    command: [tunnel, --no-autoupdate, --metrics, "127.0.0.1:2000", run, --token-file, /run/secrets/tunnel_token]
-    secrets: [tunnel_token]
-    user: "65532:65532"
+    command: [tunnel, --config, /etc/cloudflared/config.yml, --metrics, "127.0.0.1:2000",
+      run, --credentials-file, /run/secrets/tunnel_credentials, "${SPQ_TUNNEL_ID:?the tunnel's UUID}"]
+    configs: [{ source: tunnel_config, target: /etc/cloudflared/config.yml }]
+    secrets: [tunnel_credentials]
+    # The credentials file stays mode 600 on the host, so the container runs as the (non-root)
+    # account that owns it.
+    user: "${SPQ_TUNNEL_UID:?uid owning the credentials file}:${SPQ_TUNNEL_GID:?gid owning the credentials file}"
     networks: [edge, egress]
     depends_on: [gateway, explorer, wallet]
     cpus: 0.1
@@ -148,10 +159,15 @@ networks:
   # The relays' published ports: they only accept, never open a connection (host firewall).
   miner: { driver_opts: { com.docker.network.bridge.name: spq-miner } }
 
+configs:
+  tunnel_config:
+    file: ./cloudflared/config.yml
+
 secrets:
-  tunnel_token:
-    # Outside the repository, owned by the account that runs the stack (deploy/README.md).
-    file: ${TUNNEL_TOKEN_FILE:?path to a file holding only the tunnel token}
+  tunnel_credentials:
+    # The <tunnel-uuid>.json written by `cloudflared tunnel create`: outside the repository, mode 600,
+    # owned by the account that runs the stack (deploy/README.md).
+    file: ${SPQ_TUNNEL_CREDENTIALS_FILE:?path to the tunnel's credentials file}
 
 volumes:
   producer-0:
