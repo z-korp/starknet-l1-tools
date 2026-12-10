@@ -2,7 +2,7 @@
 # Checks the deployment before `docker compose up`. Read only. Run from the repository root, as the
 # account that runs the stack:
 #   sh deploy/preflight.sh deploy/.env deploy/images.lock     # images loaded by hand (the default)
-#   sh deploy/preflight.sh deploy/.env                        # images pulled from ghcr.io
+#   sh deploy/preflight.sh deploy/.env                        # images from ghcr.io, after `docker compose pull`
 # Exits with the number of failed checks.
 set -u
 env=$1
@@ -75,7 +75,8 @@ for var in SPQ_NODE_IMAGE SPQ_INDEXER_IMAGE SPQ_GATEWAY_IMAGE SPQ_EXPLORER_IMAGE
     else ok "$var: $ref is the exported image (from $(echo "$line" | cut -d' ' -f4))"
     fi
   else
-    echo "$ref" | grep -Eq '@sha256:[0-9a-f]{64}$' && ok "$var pinned by digest" || ko "$var='$ref' is not pinned by digest"
+    echo "$ref" | grep -Eq '^ghcr\.io/z-korp/spq-[a-z]+@sha256:[0-9a-f]{64}$' && ok "$var is ours, pinned by digest" \
+      || ko "$var='$ref' is not ghcr.io/z-korp/spq-<name>@sha256:<digest>"
   fi
 done
 # The wallet is built for given URLs (it calls the RPC from the browser): they must be these hostnames.

@@ -93,7 +93,12 @@ lists their digests in its summary. The wallet is built for the hostnames in the
 
 **From the registry**, if the `spq-*` packages are public: put the `ghcr.io/...@sha256:...` references in
 `deploy/.env` with `SPQ_PULL_POLICY=missing`. This is the simplest path, and it needs no secret anywhere: the
-images hold only code that is public in this repository and upstream.
+images hold only code that is public in this repository and upstream. Take the digests from the summary of the
+`Images` run on the reviewed commit, then pull before checking (preflight reads the wallet image's label):
+```bash
+docker compose -f deploy/compose.yml --env-file deploy/.env pull
+sh deploy/preflight.sh deploy/.env     # each image must be ghcr.io/z-korp/spq-<name>@sha256:<digest>
+```
 
 **Without a registry** (the packages stay private, and no server holds a GitHub token). On an administration
 machine, log in to ghcr.io with a **classic personal access token that has only the `read:packages` scope**
