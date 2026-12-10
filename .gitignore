@@ -9,3 +9,6 @@ out/
 apps/*/AGENTS.md
 deploy/.env
 deploy/miner/.env
+deploy/images.lock
+deploy/.env.registry
+out/
