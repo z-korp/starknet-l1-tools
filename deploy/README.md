@@ -2,9 +2,13 @@
 
 A public Starknet L1 **devnet** (no value, resettable): two block producers, an API node, the indexer, the RPC
 gateway, the explorer and the wallet on one VPS, published only through a Cloudflare tunnel, and one miner on
-another machine, reaching the producers over Tailscale. Nothing here is compiled on the VPS: images come from
-the `Images` workflow (`.github/workflows/images.yml`) on ghcr.io, pinned by digest. Read
-[`THREATS.md`](THREATS.md) before deploying.
+another machine, reaching the producers over Tailscale. Nothing is compiled on the VPS: images are built by the
+`Images` workflow (`.github/workflows/images.yml`), pinned by digest, and either pulled from ghcr.io or loaded by
+hand (see "Images"). Read [`THREATS.md`](THREATS.md) before deploying.
+
+The public hostnames are variables (`SPQ_EXPLORER_HOST`, `SPQ_WALLET_HOST`, `SPQ_RPC_HOST` in `deploy/.env`); the
+examples below use the defaults, one level under `cdn-zkorp.xyz` so that the zone's universal certificate
+(`*.cdn-zkorp.xyz`) covers them.
 
 ```
  Internet ──HTTPS──▶ Cloudflare ──tunnel (outbound from the VPS)──┐
@@ -13,9 +17,9 @@ the `Images` workflow (`.github/workflows/images.yml`) on ghcr.io, pinned by dig
    network egress (bridge)       cloudflared ◀────────────────────┘
    network edge (internal)        │      │         │
                                   ▼      ▼         ▼
-                            explorer   wallet   gateway         l1.zkorp.xyz → explorer:3000
-                               │      (static)     │            l1-wallet.zkorp.xyz → wallet:8080
-   network rpc (internal)      ├──────────────┬────┤            l1-rpc.zkorp.xyz → gateway:8080
+                            explorer   wallet   gateway         l1.cdn-zkorp.xyz → explorer:3000
+                               │      (static)     │            l1-wallet.cdn-zkorp.xyz → wallet:8080
+   network rpc (internal)      ├──────────────┬────┤            l1-rpc.cdn-zkorp.xyz → gateway:8080
                                ▼              ▼    ▼
                               api ◀──────── indexer
    network p2p (internal)      │
@@ -30,9 +34,9 @@ the `Images` workflow (`.github/workflows/images.yml`) on ghcr.io, pinned by dig
 
 | Reachable from | What | How |
 |---|---|---|
-| Internet (via Cloudflare) | Explorer pages (read only) | `l1.zkorp.xyz` → `explorer:3000` |
-| Internet (via Cloudflare) | Wallet static files | `l1-wallet.zkorp.xyz` → `wallet:8080` |
-| Internet (via Cloudflare) | `POST /v0` with the six `spq_*` methods; `GET /api/...` read-only indexer routes | `l1-rpc.zkorp.xyz` → `gateway:8080` |
+| Internet (via Cloudflare) | Explorer pages (read only) | `l1.cdn-zkorp.xyz` → `explorer:3000` |
+| Internet (via Cloudflare) | Wallet static files | `l1-wallet.cdn-zkorp.xyz` → `wallet:8080` |
+| Internet (via Cloudflare) | `POST /v0` with the six `spq_*` methods; `GET /api/...` read-only indexer routes; browsers may call it from the wallet's origin only (CORS) | `l1-rpc.cdn-zkorp.xyz` → `gateway:8080` |
 | Tailnet only | The producers' peer port, through two TCP relays | `$TAILSCALE_IP:9000`, `:9001` |
 | Nobody outside Docker | The node API (`api:9545`), the peer ports, the indexer (`indexer:8787`), any metrics (none enabled) | internal networks, no published port |
 
@@ -51,21 +55,68 @@ every bridge. The host firewall in `deploy/firewall/` does that, and is part of 
 It was tested on a Docker host: before it, every container reached a service bound on the host's `0.0.0.0`;
 after it, none did, and the chain, the explorer and the wallet worked as before.
 
+## Tunnel
+
+The tunnel is **managed locally**: it is created, and its DNS names routed, from an administration machine; its
+routes are the versioned [`deploy/cloudflared/config.yml`](cloudflared/config.yml), not settings in the
+Cloudflare dashboard.
+
+On the administration machine (logged in once with `cloudflared tunnel login`, which writes the account's
+`cert.pem` there):
+```bash
+cloudflared tunnel create spq-devnet          # prints the tunnel's UUID, writes <uuid>.json
+cloudflared tunnel route dns spq-devnet l1.cdn-zkorp.xyz
+cloudflared tunnel route dns spq-devnet l1-wallet.cdn-zkorp.xyz
+cloudflared tunnel route dns spq-devnet l1-rpc.cdn-zkorp.xyz
+cloudflared tunnel --config deploy/cloudflared/config.yml ingress validate
+```
+
+- **What goes on the server:** the tunnel's credentials file, `<uuid>.json`, and nothing else from Cloudflare.
+  It sits outside the repository, mode 600, owned by the account that runs the stack; compose mounts it read
+  only as a secret, and cloudflared runs as that account's uid (`SPQ_TUNNEL_UID`, never 0) so the file can stay
+  600. Its UUID goes in `SPQ_TUNNEL_ID`.
+- **What never goes on the server:** the account's `cert.pem`. It can create and delete tunnels and DNS records
+  for the whole zone; it stays on the administration machine. `deploy/preflight.sh` fails if it finds one.
+- **Changing a hostname:** edit `deploy/cloudflared/config.yml` and `deploy/.env` together (preflight checks
+  that they agree), route the new name with `cloudflared tunnel route dns`, and rebuild the wallet image, which
+  bakes the RPC and explorer URLs in.
+
+## Images
+
+Five images are ours (`spq-node`, `spq-indexer`, `spq-gateway`, `spq-explorer`, `spq-wallet`); the others
+(cloudflared, socat) are public images pinned by digest in `compose.yml`. The `Images` workflow builds ours and
+lists their digests in its summary. The wallet is built for the hostnames in the repository variables
+`SPQ_RPC_URL` and `SPQ_EXPLORER_URL` (default `https://l1-rpc.cdn-zkorp.xyz` and `https://l1.cdn-zkorp.xyz`).
+
+**From the registry** (the `spq-*` packages are public, or the server may read them): put the
+`ghcr.io/...@sha256:...` references in `deploy/.env` with `SPQ_PULL_POLICY=missing`.
+
+**Without a registry** (the packages stay private and the server holds no GitHub token): on an administration
+machine that can read them,
+```bash
+sh deploy/images/export.sh deploy/.env.registry out/     # the ghcr.io/...@sha256 references
+scp out/spq-images.tar out/images.lock <admin account>@<server>:/tmp/
+```
+`export.sh` pulls each image by digest, tags it `spq-local/<name>:sha256-<image id>` and saves the five into one
+archive; `images.lock` records each image's id and the line to put in `deploy/.env`. On the server, as the
+account that runs the stack:
+```bash
+docker load -i /tmp/spq-images.tar
+cp /tmp/images.lock deploy/images.lock
+# in deploy/.env: the five SPQ_*_IMAGE lines from images.lock, and SPQ_PULL_POLICY=never
+sh deploy/preflight.sh deploy/.env deploy/images.lock
+```
+The image id is the digest of the image itself: `docker save` and `docker load` keep it, so `preflight.sh`
+checks that each name in `deploy/.env` is exactly the image that was pulled by digest; a different image under
+the same name fails. `SPQ_PULL_POLICY=never` keeps compose from ever trying a registry for them.
+
 ## One-time setup
 
-1. **Images.** Run the `Images` workflow (Actions → Images → Run workflow) on `main`. Its summary lists one
-   `SPQ_*_IMAGE=ghcr.io/...@sha256:...` line per image. Make the five `spq-*` packages public (or give the VPS
-   a read-only token: `docker login ghcr.io`). Set the repository variables `SPQ_RPC_URL` and
-   `SPQ_EXPLORER_URL` first if the hostnames differ from the defaults: the wallet bakes them in.
-2. **DNS and tunnel** (Cloudflare account that holds `zkorp.xyz`): Zero Trust → Networks → Tunnels → create a
-   new tunnel (type cloudflared), name it `spq-devnet`, copy its token. Add three public hostnames:
-   `l1.zkorp.xyz` → `http://explorer:3000`, `l1-wallet.zkorp.xyz` → `http://wallet:8080`,
-   `l1-rpc.zkorp.xyz` → `http://gateway:8080`. One-level names keep Cloudflare's free certificate
-   (`*.zkorp.xyz`); `wallet.l1.zkorp.xyz` would need an advanced certificate. This tunnel is separate from
-   any other on the machine; it does not touch them.
-3. **Cloudflare rules:** rate limiting on all three names, not only the RPC: e.g. 60 requests/min per IP on
-   `l1.zkorp.xyz` (every explorer page renders on request), 120 on `l1-rpc.zkorp.xyz`; block request bodies
-   over 64 KB; Bot Fight Mode. The gateway and the explorer enforce their own per-IP limits too (IPv6 per /64).
+1. **Images**, as above.
+2. **Tunnel**, as above.
+3. **Cloudflare rules:** rate limiting on all three names. On the free plan there is one rule, counted over
+   10 s: e.g. 20 requests per 10 s per IP on the three names together. The gateway and the explorer enforce
+   their own per-IP limits too (IPv6 per /64).
 4. **A dedicated account.** The stack runs as its own Unix account, `spq`, the only member of the `docker`
    group (membership of `docker` is root on the host). No other workload, agent or service runs as `spq`, and
    `spq` holds no key to any other machine.
@@ -74,13 +125,11 @@ after it, none did, and the chain, the explorer and the wallet worked as before.
    git clone https://github.com/z-korp/starknet-l1-tools && cd starknet-l1-tools
    git checkout <reviewed tag>          # deploy a tag that was reviewed, not whatever main holds
    install -d -m 700 ~/.config/spq-devnet
-   (umask 022; printf '%s' '<token>' > ~/.config/spq-devnet/tunnel_token)
-   cp deploy/.env.example deploy/.env   # then fill in the image digests and TAILSCALE_IP
+   # copy <uuid>.json from the administration machine to ~/.config/spq-devnet/tunnel.json, then:
+   chmod 600 ~/.config/spq-devnet/tunnel.json
+   cp deploy/.env.example deploy/.env   # then fill in images, hostnames, tunnel id and uid/gid, TAILSCALE_IP
+   sh deploy/preflight.sh deploy/.env [deploy/images.lock]
    ```
-   **Tunnel token.** The token is a file, mounted into cloudflared as a secret and read with `--token-file`:
-   never an environment variable, which `docker inspect` and `/proc` would show. cloudflared runs as uid 65532
-   and the file keeps its host mode inside the container, so the file is world-readable (644) inside a
-   directory only `spq` can enter (700): no other account can reach it.
 6. **Host firewall** (root): install `deploy/firewall/vps.sh` as `/usr/local/sbin/spq-firewall.sh` and
    `deploy/firewall/spq-firewall.service` in `/etc/systemd/system/`, set `TAILSCALE_IP` in the unit, then
    `systemctl enable --now spq-firewall`. Check with `iptables -t mangle -S SPQ-GUARD`.
@@ -95,7 +144,8 @@ after it, none did, and the chain, the explorer and the wallet worked as before.
 
 ```bash
 cd ~/starknet-l1-tools && git fetch --tags && git checkout <reviewed tag>
-docker compose -f deploy/compose.yml --env-file deploy/.env pull
+sh deploy/preflight.sh deploy/.env [deploy/images.lock]      # must end with 0 failed check(s)
+docker compose -f deploy/compose.yml --env-file deploy/.env pull   # pulls only what may be pulled
 docker compose -f deploy/compose.yml --env-file deploy/.env up -d
 docker compose -f deploy/compose.yml --env-file deploy/.env ps
 ```
@@ -103,15 +153,16 @@ On the miner's host: `docker compose -f deploy/miner/compose.yml --env-file depl
 Without `--profile miner-host` and `MINER_HOST` set, that file starts nothing: the miner cannot be started on
 the VPS by mistake.
 
-Check: `https://l1-rpc.zkorp.xyz/health` answers `{"status":"ok"}`, the explorer shows a growing height, and
+Check: `https://l1-rpc.cdn-zkorp.xyz/health` answers `{"status":"ok"}`, the explorer shows a growing height, and
 `docker compose ... logs --tail 5 producer-0` shows `new tip` lines. The gateway takes about a minute and a
 half to start at its CPU cap (it derives the 256 faucet addresses).
 
 ## Roll back
 
-Images are pinned by digest in `deploy/.env`, which is kept outside the repository: keep the previous file.
+Images are pinned in `deploy/.env` (and `deploy/images.lock` for loaded images), both kept out of the
+repository: keep the previous files, and keep the previous images loaded.
 ```bash
-cp deploy/.env.previous deploy/.env
+cp deploy/.env.previous deploy/.env && cp deploy/images.lock.previous deploy/images.lock
 docker compose -f deploy/compose.yml --env-file deploy/.env up -d
 ```
 Chain data lives in named volumes and survives a rollback, as long as the node image reads the same storage

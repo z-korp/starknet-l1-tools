@@ -66,8 +66,8 @@ jobs:
           target: ${{ matrix.target }}
           # The wallet is a static site: its public URLs are part of the build (repository variables).
           build-args: |
-            RPC_URL=${{ vars.SPQ_RPC_URL || 'https://l1-rpc.zkorp.xyz' }}
-            EXPLORER_URL=${{ vars.SPQ_EXPLORER_URL || 'https://l1.zkorp.xyz' }}
+            RPC_URL=${{ vars.SPQ_RPC_URL || 'https://l1-rpc.cdn-zkorp.xyz' }}
+            EXPLORER_URL=${{ vars.SPQ_EXPLORER_URL || 'https://l1.cdn-zkorp.xyz' }}
           push: ${{ env.PUSH == 'true' }}
           tags: ghcr.io/${{ github.repository_owner }}/spq-${{ matrix.target }}:${{ github.sha }}
           provenance: true

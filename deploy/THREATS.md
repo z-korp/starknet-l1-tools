@@ -6,7 +6,7 @@ we protect, in order: the hosts the stack runs on and whatever else they run; th
 (Cloudflare, GitHub, Tailscale); the service's availability; the devnet's state. How a particular host is set up
 is outside this repository.
 
-## RPC: `l1-rpc.zkorp.xyz` → gateway → API node and indexer
+## RPC: `l1-rpc.cdn-zkorp.xyz` → gateway → API node and indexer
 
 | An attacker tries to | What stops it |
 |---|---|
@@ -19,7 +19,7 @@ is outside this repository.
 | Read data it should not | A devnet node holds only public chain data. The indexer's routes are read-only, `GET` only, identifiers validated, SQL parameterized, pages of at most 100 rows. |
 | Make one account's history cost the indexer its whole history | An account's page walks the `(sender, height)` and `(recipient, height)` indexes down from the cursor and stops after the page: the cost is the page's, whatever the account holds (regression test: 20,000 transactions of 16 transfers to one address). |
 
-## Explorer: `l1.zkorp.xyz`
+## Explorer: `l1.cdn-zkorp.xyz`
 
 | An attacker tries to | What stops it |
 |---|---|
@@ -29,7 +29,7 @@ is outside this repository.
 | Learn internal addresses from error pages | Errors show "node unreachable" without the internal URL; malformed cursors are ignored. |
 | Frame it, sniff types, leak referrers | `frame-ancestors 'none'` and `X-Frame-Options: DENY`, `nosniff`, `Referrer-Policy: no-referrer`, HSTS, no `X-Powered-By`. |
 
-## Wallet: `l1-wallet.zkorp.xyz`
+## Wallet: `l1-wallet.cdn-zkorp.xyz`
 
 | An attacker tries to | What stops it |
 |---|---|
@@ -44,7 +44,8 @@ is outside this repository.
 |---|---|
 | Reach a node or the indexer through a mistaken tunnel route | cloudflared is only on `edge` and `egress`; the nodes and the indexer are not on those networks. |
 | Use a compromised cloudflared to reach the host, a private network or the tailnet | The host firewall (`deploy/firewall/vps.sh`) lets the `spq-egress` bridge open connections to Cloudflare's tunnel ports only (tcp 7844/443, udp 7844), never to a private, CGNAT or link-local address, and no container may open a connection to the host or send it broadcast or multicast datagrams. |
-| Steal the tunnel token | It is a file mounted as a compose secret and read with `--token-file`: not in an environment variable (`docker inspect`, `/proc`), not in the image, not in Git. It lives in a directory only the stack's dedicated account can enter. Rotate it in Cloudflare if it leaks. |
+| Steal the tunnel's credentials | The tunnel is managed locally: the server holds only its credentials file (`<uuid>.json`), mode 600, outside the repository, mounted read only as a compose secret, and read by cloudflared running as that file's owner (never root). It is not in an environment variable (`docker inspect`, `/proc`), the image or Git. The account's `cert.pem`, which can manage every tunnel and DNS record of the zone, never goes on the server (`deploy/preflight.sh` fails if it finds one). If the credentials leak, delete and recreate the tunnel from the administration machine. |
+| Route the tunnel somewhere else | Its routes are the versioned `deploy/cloudflared/config.yml` (three hostnames, then a 404), not dashboard settings; `cloudflared tunnel ingress validate` checks it. |
 
 ## The miner link (Tailscale)
 
