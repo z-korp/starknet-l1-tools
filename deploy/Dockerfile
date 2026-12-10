@@ -68,6 +68,10 @@ RUN test -n "$RPC_URL" && test -n "$EXPLORER_URL" \
  && node deploy/wallet/caddyfile.mjs apps/wallet/out "$RPC_URL" > /Caddyfile
 
 FROM caddy:2.11.8-alpine@sha256:f6228111e5fafa1a5238258d0858e103f10599b8d1659a146e7726681a002bb9 AS wallet
+ARG RPC_URL
+ARG EXPLORER_URL
+# What the static site was built for: deploy/preflight.sh compares it with the deployment's hostnames.
+LABEL org.zkorp.spq.rpc-url=${RPC_URL} org.zkorp.spq.explorer-url=${EXPLORER_URL}
 COPY --from=wallet-build /app/apps/wallet/out /srv
 COPY --from=wallet-build /Caddyfile /etc/caddy/Caddyfile
 USER 65534:65534

@@ -72,9 +72,12 @@ cloudflared tunnel --config deploy/cloudflared/config.yml ingress validate
 ```
 
 - **What goes on the server:** the tunnel's credentials file, `<uuid>.json`, and nothing else from Cloudflare.
-  It sits outside the repository, mode 600, owned by the account that runs the stack; compose mounts it read
-  only as a secret, and cloudflared runs as that account's uid (`SPQ_TUNNEL_UID`, never 0) so the file can stay
-  600. Its UUID goes in `SPQ_TUNNEL_ID`.
+  It sits outside the repository, in a directory only the stack's account can enter (700), with mode 440,
+  owner 65532, group of the stack's account. cloudflared runs as uid 65532, the image's own, which has no
+  account and no rights on the host: the most exposed container never runs as the account that controls
+  Docker. Compose mounts the file read only as a secret. Its UUID goes in `SPQ_TUNNEL_ID`.
+- **How it travels:** never through `/tmp` or any directory another account can write to. Copy it into a
+  directory of the administrator's own (mode 700), then `install -o 65532 -g <stack group> -m 440` it in place.
 - **What never goes on the server:** the account's `cert.pem`. It can create and delete tunnels and DNS records
   for the whole zone; it stays on the administration machine. `deploy/preflight.sh` fails if it finds one.
 - **Changing a hostname:** edit `deploy/cloudflared/config.yml` and `deploy/.env` together (preflight checks
@@ -88,27 +91,46 @@ Five images are ours (`spq-node`, `spq-indexer`, `spq-gateway`, `spq-explorer`, 
 lists their digests in its summary. The wallet is built for the hostnames in the repository variables
 `SPQ_RPC_URL` and `SPQ_EXPLORER_URL` (default `https://l1-rpc.cdn-zkorp.xyz` and `https://l1.cdn-zkorp.xyz`).
 
-**From the registry** (the `spq-*` packages are public, or the server may read them): put the
-`ghcr.io/...@sha256:...` references in `deploy/.env` with `SPQ_PULL_POLICY=missing`.
+**From the registry**, if the `spq-*` packages are public: put the `ghcr.io/...@sha256:...` references in
+`deploy/.env` with `SPQ_PULL_POLICY=missing`. This is the simplest path, and it needs no secret anywhere: the
+images hold only code that is public in this repository and upstream.
 
-**Without a registry** (the packages stay private and the server holds no GitHub token): on an administration
-machine that can read them,
+**Without a registry** (the packages stay private, and no server holds a GitHub token). On an administration
+machine, log in to ghcr.io with a **classic personal access token that has only the `read:packages` scope**
+and the shortest expiry (delete it afterwards), never with a broader token such as the GitHub CLI's:
 ```bash
+trap 'docker logout ghcr.io' EXIT
+read -rs T && printf '%s' "$T" | docker login ghcr.io -u <user> --password-stdin; unset T
 sh deploy/images/export.sh deploy/.env.registry out/     # the ghcr.io/...@sha256 references
-scp out/spq-images.tar out/images.lock <admin account>@<server>:/tmp/
 ```
-`export.sh` pulls each image by digest, tags it `spq-local/<name>:sha256-<image id>` and saves the five into one
-archive; `images.lock` records each image's id and the line to put in `deploy/.env`. On the server, as the
-account that runs the stack:
+`export.sh` pulls each image by digest and tags it `spq.invalid/<name>:sha256-<image id>`. The `.invalid` domain
+is reserved (RFC 2606): no registry can ever serve that name, so a missing image fails at once instead of being
+looked up on Docker Hub. The script then saves the five images into one archive and writes `images.lock`, with
+each image's id, its config digest and its registry reference. Finally it prints the registry digests (compare
+them with the `Images` workflow's summary) and the SHA-256 of the archive and of the lock.
+
+Copy both files into a directory of your own on the server (`install -d -m 700 ~/xfer`, then `scp` into it),
+never into `/tmp`. Then, before loading anything:
 ```bash
-docker load -i /tmp/spq-images.tar
-cp /tmp/images.lock deploy/images.lock
+cd ~/xfer
+printf '%s  spq-images.tar\n%s  images.lock\n' <sum of the archive> <sum of the lock> | sha256sum -c   # typed from the admin screen
+tar -xOf spq-images.tar manifest.json | grep -o '"RepoTags":\[[^]]*\]'    # only the five spq.invalid/ names
+```
+Then, as the account that runs the stack:
+```bash
+docker load -i <archive>
+install -m 600 <lock> deploy/images.lock
 # in deploy/.env: the five SPQ_*_IMAGE lines from images.lock, and SPQ_PULL_POLICY=never
 sh deploy/preflight.sh deploy/.env deploy/images.lock
 ```
-The image id is the digest of the image itself: `docker save` and `docker load` keep it, so `preflight.sh`
-checks that each name in `deploy/.env` is exactly the image that was pulled by digest; a different image under
-the same name fails. `SPQ_PULL_POLICY=never` keeps compose from ever trying a registry for them.
+The lock is trusted because its checksum was compared with the administration machine's screen, not because
+it travelled with the archive. `preflight.sh` checks that each name in `deploy/.env` is exactly the exported
+image: its id after `docker load` must be the one recorded in the lock, which is the registry digest with a
+containerd image store or the config digest with the classic store. A different image under the same name
+fails.
+
+`pull_policy` defaults to `never`, here and in `deploy/miner/compose.yml`. The miner's host loads the node
+image the same way.
 
 ## One-time setup
 
@@ -125,11 +147,20 @@ the same name fails. `SPQ_PULL_POLICY=never` keeps compose from ever trying a re
    git clone https://github.com/z-korp/starknet-l1-tools && cd starknet-l1-tools
    git checkout <reviewed tag>          # deploy a tag that was reviewed, not whatever main holds
    install -d -m 700 ~/.config/spq-devnet
-   # copy <uuid>.json from the administration machine to ~/.config/spq-devnet/tunnel.json, then:
-   chmod 600 ~/.config/spq-devnet/tunnel.json
-   cp deploy/.env.example deploy/.env   # then fill in images, hostnames, tunnel id and uid/gid, TAILSCALE_IP
-   sh deploy/preflight.sh deploy/.env [deploy/images.lock]
+   cp deploy/.env.example deploy/.env   # then fill in images, hostnames, tunnel id, TAILSCALE_IP
    ```
+   The administrator places the credentials file (see "Tunnel"):
+   `sudo install -o 65532 -g spq -m 440 ~/xfer/tunnel.json /home/spq/.config/spq-devnet/tunnel.json`.
+   Then, as `spq`: `sh deploy/preflight.sh deploy/.env deploy/images.lock`.
+
+   Preflight checks:
+   - the clone is exactly at a tag, with `deploy/` unmodified;
+   - no `SPQ_*` variable from the shell overrides the file;
+   - the ingress (exact hostnames, only the three services);
+   - the credentials file and cloudflared's uid;
+   - that no `cert.pem` is present;
+   - each loaded image;
+   - the wallet image is built for these hostnames.
 6. **Host firewall** (root): install `deploy/firewall/vps.sh` as `/usr/local/sbin/spq-firewall.sh` and
    `deploy/firewall/spq-firewall.service` in `/etc/systemd/system/`, set `TAILSCALE_IP` in the unit, then
    `systemctl enable --now spq-firewall`. Check with `iptables -t mangle -S SPQ-GUARD`.

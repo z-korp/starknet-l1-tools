@@ -12,6 +12,8 @@ services:
     labels: { spq.miner-host: "${MINER_HOST:?set MINER_HOST in deploy/miner/.env, on the miner's host only}" }
     networks: [miner]
     image: ${SPQ_NODE_IMAGE:?ghcr.io/z-korp/spq-node@sha256:...}
+    # Loaded by hand (deploy/README.md, "Images"); never looked up on a registry unless set otherwise.
+    pull_policy: ${SPQ_PULL_POLICY:-never}
     entrypoint: ["/usr/local/bin/spq-devnet"]
     command: [miner, --peer, "${VPS_TAILSCALE_IP:?}:9000", --peer, "${VPS_TAILSCALE_IP:?}:9001",
       --data-dir, /data, --status-secs, "60", --network, "${SPQ_NETWORK:?}",

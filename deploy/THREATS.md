@@ -44,7 +44,7 @@ is outside this repository.
 |---|---|
 | Reach a node or the indexer through a mistaken tunnel route | cloudflared is only on `edge` and `egress`; the nodes and the indexer are not on those networks. |
 | Use a compromised cloudflared to reach the host, a private network or the tailnet | The host firewall (`deploy/firewall/vps.sh`) lets the `spq-egress` bridge open connections to Cloudflare's tunnel ports only (tcp 7844/443, udp 7844), never to a private, CGNAT or link-local address, and no container may open a connection to the host or send it broadcast or multicast datagrams. |
-| Steal the tunnel's credentials | The tunnel is managed locally: the server holds only its credentials file (`<uuid>.json`), mode 600, outside the repository, mounted read only as a compose secret, and read by cloudflared running as that file's owner (never root). It is not in an environment variable (`docker inspect`, `/proc`), the image or Git. The account's `cert.pem`, which can manage every tunnel and DNS record of the zone, never goes on the server (`deploy/preflight.sh` fails if it finds one). If the credentials leak, delete and recreate the tunnel from the administration machine. |
+| Steal the tunnel's credentials | The tunnel is managed locally: the server holds only its credentials file (`<uuid>.json`), outside the repository, mode 440, owner 65532, group of the stack's account, mounted read only as a compose secret. cloudflared runs as uid 65532, which has no account and no rights on the host: a compromised cloudflared does not hold the uid of an account that controls Docker. `deploy/preflight.sh` checks the mode, owner, tunnel id and that uid 65532 is in no administrative group. It is not in an environment variable (`docker inspect`, `/proc`), the image or Git. The account's `cert.pem`, which can manage every tunnel and DNS record of the zone, never goes on the server (`deploy/preflight.sh` fails if it finds one). If the credentials leak, delete and recreate the tunnel from the administration machine. |
 | Route the tunnel somewhere else | Its routes are the versioned `deploy/cloudflared/config.yml` (three hostnames, then a 404), not dashboard settings; `cloudflared tunnel ingress validate` checks it. |
 
 ## The miner link (Tailscale)
@@ -62,6 +62,10 @@ is outside this repository.
 - Node image: upstream's own `Dockerfile` at a pinned commit, built in GitHub Actions with provenance.
 - Application images: base images pinned by digest, `npm ci --ignore-scripts` from the lockfile; the signer's
   WebAssembly is vendored and its SHA-256 checked in CI (`packages/wallet-core/signer/SHA256SUMS`).
+- Images loaded without a registry are named `spq.invalid/...` (a reserved domain no registry serves) and compose
+  never pulls them (`pull_policy: never`), so a missing image cannot be fetched from Docker Hub. Before loading,
+  the archive and its lock are checked against SHA-256 sums read from the administration machine, not shipped
+  with them; `deploy/preflight.sh` then compares each loaded image id with the lock.
 - Third-party images are pinned by digest; Actions are pinned by commit SHA, workflows declare read-only
   permissions, and the repository only allows SHA-pinned actions from GitHub and Docker.
 - `main` is protected: a reviewed pull request (code owners on `deploy/`, `.github/` and the gateway), the CI
