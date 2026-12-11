@@ -28,6 +28,13 @@ export class Buckets {
     b.tokens -= n;
     return true;
   }
+  /** Milliseconds until `key` holds `n` tokens again (0 if it already does). */
+  waitMs(key: string, n = 1): number {
+    const b = this.map.get(key);
+    if (!b) return 0;
+    const tokens = Math.min(this.capacity, b.tokens + (this.now() - b.at) * this.perMs);
+    return tokens >= n ? 0 : Math.ceil((n - tokens) / this.perMs);
+  }
   private sweep(t: number) {
     for (const [k, b] of this.map) if (b.tokens + (t - b.at) * this.perMs >= this.capacity) this.map.delete(k);
   }

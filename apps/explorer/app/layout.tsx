@@ -28,7 +28,9 @@ async function NetworkBanner() {
       {/* The API does not expose the proven height (only the node's Prometheus metric spq_proven_height). */}
       <span title="Not in the JSON-RPC API: only the node's spq_proven_height metric has it">proven <b>n/a</b></span>
       <span>next base price <b>{amount(tip.next_base_price)}</b></span>
-      <span>block interval <b>{net.block_interval_secs} s</b></span>
+      <span title="An average: blocks are mined, so the time between two blocks varies, more so with a single miner">
+        block interval <b>{net.block_interval_secs} s</b> (average)
+      </span>
       <span>
         indexer{" "}
         {status?.head ? (

@@ -100,16 +100,21 @@ export const ERROR_NAMES: Readonly<Record<number, string>> = {
   [-32601]: "METHOD_NOT_FOUND",
   [-32602]: "INVALID_PARAMS",
   [-32603]: "INTERNAL_ERROR",
+  // The gateway's, not the node's: an HTTP 429 (deploy/README.md).
+  [-32005]: "RATE_LIMITED",
 };
 
 export class RpcError extends Error {
   readonly code: number;
   readonly data: unknown;
-  constructor(code: number, message: string, data?: unknown) {
+  /** Seconds to wait, from a Retry-After header, when the server gave one. */
+  readonly retryAfterSecs?: number;
+  constructor(code: number, message: string, data?: unknown, retryAfterSecs?: number) {
     super(message);
     this.name = "RpcError";
     this.code = code;
     this.data = data;
+    this.retryAfterSecs = retryAfterSecs;
   }
   /** The error's name, such as `TIP_MOVED`, or undefined for a code the client does not know. */
   get codeName(): string | undefined {
@@ -175,7 +180,14 @@ export class SpqClient {
       body: JSON.stringify(requests),
       signal: AbortSignal.timeout(this.timeoutMs),
     });
-    if (!response.ok) throw new RpcError(-32603, `HTTP ${response.status} from ${this.url}`);
+    if (!response.ok) {
+      // A proxy in front of the node (deploy/gateway) refuses with an HTTP status and a JSON-RPC error.
+      const body = (await response.json().catch(() => null)) as { error?: { code?: unknown; message?: unknown } } | null;
+      const retry = Number(response.headers.get("retry-after") ?? NaN);
+      const code = typeof body?.error?.code === "number" ? body.error.code : response.status === 429 ? -32005 : -32603;
+      const message = typeof body?.error?.message === "string" ? body.error.message : `HTTP ${response.status} from ${this.url}`;
+      throw new RpcError(code, message, undefined, Number.isFinite(retry) && retry >= 0 ? retry : undefined);
+    }
     const answer: unknown = await response.json();
     const items = (Array.isArray(answer) ? answer : [answer]) as Array<Record<string, any>>;
     const byId = new Map(items.filter((i) => i && i.id != null).map((i) => [i.id, i]));
@@ -209,6 +221,18 @@ export class SpqClient {
 
 const HASH = /^0x[0-9a-f]{64}$/;
 /** Whether `s` is a hash or an address as the node writes them: 0x and 64 lowercase hex digits. */
+/**
+ * The first of `addresses` with no transaction in the pool, and its nonce, read in one batch; or
+ * undefined if every one is busy. The node holds one transaction per account until a block includes
+ * it: a second one from a busy account is refused (MARGIN_NOT_MET at the same nonce, NONCE_AHEAD
+ * at the next), so payers that serve many people, such as the devnet faucet, rotate over several.
+ */
+export async function idleAccount(client: SpqClient, addresses: Hex[]): Promise<{ address: Hex; nonce: number } | undefined> {
+  const accounts = await client.batch(addresses.map((address) => ({ method: "spq_getAccount" as const, params: { address } })));
+  const i = accounts.findIndex((a) => !(a instanceof RpcError) && !(a as Account).pool_tx);
+  return i < 0 ? undefined : { address: addresses[i], nonce: (accounts[i] as Account).nonce };
+}
+
 export function isHash(s: string): s is Hex {
   return HASH.test(s);
 }

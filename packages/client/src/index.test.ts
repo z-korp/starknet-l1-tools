@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { SpqClient, RpcError, MAX_BATCH, txGas, feeSplit } from "./index.ts";
+import { SpqClient, RpcError, MAX_BATCH, txGas, feeSplit, idleAccount, type Hex } from "./index.ts";
 
 function fakeNode(handler: (req: any) => any) {
   const bodies: any[] = [];
@@ -30,6 +30,35 @@ test("a node error becomes an RpcError with its name and data", async () => {
     assert.deepEqual(e.data, { tip: "x" });
     return true;
   });
+});
+
+test("an HTTP 429 from the gateway is RATE_LIMITED, with its Retry-After, not INTERNAL_ERROR", async () => {
+  const body = { jsonrpc: "2.0", id: null, error: { code: -32005, message: "faucet: one transaction per client per period" } };
+  const limited = (headers: Record<string, string>) =>
+    new SpqClient("http://gw/v0", { fetch: (async () => new Response(JSON.stringify(body), { status: 429, headers })) as typeof fetch });
+  await assert.rejects(limited({ "retry-after": "540" }).tip(), (e: unknown) => {
+    assert.ok(e instanceof RpcError);
+    assert.equal(e.codeName, "RATE_LIMITED");
+    assert.equal(e.message, body.error.message);
+    assert.equal(e.retryAfterSecs, 540);
+    return true;
+  });
+  await assert.rejects(limited({}).tip(), (e: unknown) => e instanceof RpcError && e.codeName === "RATE_LIMITED" && e.retryAfterSecs === undefined);
+  // A 429 with no JSON body still is.
+  const bare = new SpqClient("http://gw/v0", { fetch: (async () => new Response("slow down", { status: 429 })) as typeof fetch });
+  await assert.rejects(bare.tip(), (e: unknown) => e instanceof RpcError && e.codeName === "RATE_LIMITED");
+});
+
+test("idleAccount skips accounts that already have a transaction in the pool", async () => {
+  // Two faucet requests in one block: the first payer is busy, so the second pays from the next.
+  const busy = ("0x" + "aa".repeat(32)) as Hex, idle = ("0x" + "bb".repeat(32)) as Hex;
+  const { client, bodies } = fakeNode((r) => ({
+    jsonrpc: "2.0", id: r.id,
+    result: { address: r.params.address, exists: true, balance: "1", nonce: r.params.address === busy ? 7 : 3, pool_tx: r.params.address === busy ? "0x" + "11".repeat(32) : null, tip: { hash: "0x", height: 1 } },
+  }));
+  assert.deepEqual(await idleAccount(client, [busy, idle]), { address: idle, nonce: 3 });
+  assert.equal(bodies.length, 1, "one batch");
+  assert.equal(await idleAccount(client, [busy]), undefined);
 });
 
 test("txGas follows the node's schedule", () => {

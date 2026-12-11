@@ -115,12 +115,14 @@ export function createHandler(
         "access-control-allow-origin": cfg.allowOrigin,
         "x-content-type-options": "nosniff",
         "cache-control": "no-store",
+        "access-control-expose-headers": "retry-after",
         ...extra,
       });
       res.end(typeof body === "string" ? body : JSON.stringify(body));
     };
-    const rpcError = (status: number, code: number, message: string, id: unknown = null) =>
-      send(status, { jsonrpc: "2.0", id, error: { code, message } });
+    const rpcError = (status: number, code: number, message: string, id: unknown = null, extra: Record<string, string> = {}) =>
+      send(status, { jsonrpc: "2.0", id, error: { code, message } }, extra);
+    const retryAfter = (ms: number) => ({ "retry-after": String(Math.max(1, Math.ceil(ms / 1000))) });
 
     if (req.method === "OPTIONS") {
       res.writeHead(204, {
@@ -189,8 +191,8 @@ export function createHandler(
         }
         const why = faucetRefusal(sum, base, cfg.faucet);
         if (why) return rpcError(403, -32006, `faucet: ${why}`);
-        if (!faucetAll.take("*")) return rpcError(429, -32005, "faucet: busy, try again in a minute");
-        if (!faucet.take(client)) return rpcError(429, -32005, "faucet: one transaction per client per period");
+        if (!faucetAll.take("*")) return rpcError(429, -32005, "faucet: busy, try again in a minute", null, retryAfter(faucetAll.waitMs("*")));
+        if (!faucet.take(client)) return rpcError(429, -32005, "faucet: one transaction per client per period", null, retryAfter(faucet.waitMs(client)));
       }
     }
     try {

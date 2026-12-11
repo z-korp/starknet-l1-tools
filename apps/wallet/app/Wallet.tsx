@@ -1,6 +1,6 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { SpqClient, RpcError, isHash, type Account, type Hex, type NetworkInfo, type Tip } from "@zkorp/spq-client";
+import { SpqClient, RpcError, isHash, idleAccount, type Account, type Hex, type NetworkInfo, type Tip } from "@zkorp/spq-client";
 import { newMnemonic, checkMnemonic, deriveSeed, sealVault, openVault, WrongPassword, type VaultFile } from "@zkorp/spq-wallet-core";
 import { Signer } from "@/lib/signer";
 
@@ -13,6 +13,8 @@ const AUTO_LOCK_MS = 15 * 60_000;
 const SAFE_DEPTH = 6;
 // The gateway caps a faucet payment, fees included, at 10^9 (deploy/compose.yml): leave room for the fee.
 const FAUCET_AMOUNT = "900000000";
+/** Funded accounts the faucet pays from, one transaction each per block. */
+const FAUCET_PAYERS = 8;
 
 const node = new SpqClient(RPC_URL);
 const fmt = (a: string | bigint) => String(a).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
@@ -221,18 +223,25 @@ function Account({ net, address, signer }: { net: NetworkInfo; address: Hex; sig
   const faucet = async () => {
     setFaucetMsg("signing…");
     try {
-      const index = Number(process.env.NEXT_PUBLIC_FAUCET_INDEX ?? (net.funded_accounts - 1));
-      const t = await node.tip();
-      const from = await signer.call<Hex>({ op: "faucetAddress", network: net.network_id, index, scheme: net.scheme });
-      const fa = await node.account(from);
+      // An account pays one transaction per block: pay from the first of the last few funded
+      // accounts with nothing in the pool, so that visitors in the same block do not collide.
+      const last = Number(process.env.NEXT_PUBLIC_FAUCET_INDEX ?? (net.funded_accounts - 1));
+      const indexes = Array.from({ length: Math.min(FAUCET_PAYERS, last + 1) }, (_, i) => last - i);
+      const addresses = await Promise.all(indexes.map((index) => signer.call<Hex>({ op: "faucetAddress", network: net.network_id, index, scheme: net.scheme })));
+      const [t, payer] = await Promise.all([node.tip(), idleAccount(node, addresses)]);
+      if (!payer) return setFaucetMsg("The faucet is busy until the next block: try again in about a minute.");
       const signed = await signer.call<{ hash: Hex; raw: Hex }>({
-        op: "faucet", network: net.network_id, index, scheme: net.scheme,
-        request: { nonce: fa.nonce, price: String(BigInt(t.next_base_price) * 2n), priority: "1", transfers: [{ recipient: address, amount: FAUCET_AMOUNT }] },
+        op: "faucet", network: net.network_id, index: indexes[addresses.indexOf(payer.address)], scheme: net.scheme,
+        request: { nonce: payer.nonce, price: String(BigInt(t.next_base_price) * 2n), priority: "1", transfers: [{ recipient: address, amount: FAUCET_AMOUNT }] },
       });
       await node.submitTransaction(signed.raw);
       setSent((l) => [{ hash: signed.hash, to: address, amount: FAUCET_AMOUNT, status: "pool" }, ...l]);
       setFaucetMsg(`${fmt(FAUCET_AMOUNT)} requested from the devnet faucet`);
     } catch (e) {
+      if (e instanceof RpcError && e.codeName === "RATE_LIMITED") {
+        const wait = e.retryAfterSecs === undefined ? "later" : `in about ${Math.max(1, Math.round(e.retryAfterSecs / 60))} minute(s)`;
+        return setFaucetMsg(`Faucet limit reached: it pays each visitor once in a while, to keep funds for everyone. Try again ${wait}.`);
+      }
       setFaucetMsg(e instanceof RpcError ? `refused: ${e.codeName ?? e.message}` : String(e));
     }
   };

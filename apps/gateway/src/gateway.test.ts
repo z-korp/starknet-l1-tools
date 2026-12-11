@@ -116,7 +116,13 @@ test("faucet transactions are capped in amount and rate", async () => {
   // amount + worst-case gas (73,048) x price (10) must fit the cap.
   assert.equal((await g.rpc(call("spq_submitTransaction", { transaction: signed(faucetKey, String(1_000_000_000 - 730_480 + 1)) }), "5.5.5.5")).status, 403);
   assert.equal((await g.rpc(call("spq_submitTransaction", { transaction: signed(faucetKey, String(1_000_000_000 - 730_480)) }), "5.5.5.5")).status, 200);
-  assert.equal((await g.rpc(call("spq_submitTransaction", { transaction: signed(faucetKey, "1") }), "5.5.5.5")).status, 429);
+  g.tick(20_000); // past the submission limit (3 in a burst), not the faucet's
+  const limited = await g.rpc(call("spq_submitTransaction", { transaction: signed(faucetKey, "1") }), "5.5.5.5");
+  assert.equal(limited.status, 429);
+  assert.match((await limited.json()).error.message, /^faucet:/);
+  // The wallet tells the visitor when to come back, from a header the browser may read cross-origin.
+  assert.equal(limited.headers.get("retry-after"), "580");
+  assert.match(String(limited.headers.get("access-control-expose-headers")), /retry-after/);
   g.tick(600_000); // 6 per hour
   assert.equal((await g.rpc(call("spq_submitTransaction", { transaction: signed(faucetKey, "1") }), "5.5.5.5")).status, 200);
   g.close();
