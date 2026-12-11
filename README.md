@@ -86,7 +86,7 @@ npm install
    ```
 
    `NEXT_PUBLIC_SPQ_RPC_URL`, `NEXT_PUBLIC_INDEXER_URL`, `NEXT_PUBLIC_EXPLORER_URL` (local defaults) and
-   `NEXT_PUBLIC_FAUCET_INDEX` (default: the last funded account). `npm run build -w apps/wallet` writes a static
+   `NEXT_PUBLIC_FAUCET_INDEX` (default: the last funded account; the faucet pays from it or one of the 7 below it, the first with nothing in the pool). `npm run build -w apps/wallet` writes a static
    site to `apps/wallet/out/`, to serve at the root of a domain.
 
 5. **Stop**: `docker rm -f spq-devnet`, then Ctrl-C the indexer, the explorer and the wallet.
