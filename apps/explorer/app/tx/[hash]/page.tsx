@@ -2,7 +2,7 @@ import { notFound } from "next/navigation";
 import { isHash, type Hex } from "@zkorp/spq-client";
 import { indexer, maybe, node } from "@/lib/data";
 import { amount, utc } from "@/lib/format";
-import { AddrLink, BlockLink, Canonical, DelayedPill, Fee, NotExposed } from "../../ui";
+import { AddrLink, BlockLink, Canonical, DelayedPill, Fee, NotExposed, TxLink } from "../../ui";
 
 function StatusPill({ s }: { s: any }) {
   if (!s) return <span className="pill muted">node unreachable</span>;
@@ -57,6 +57,17 @@ export default async function TxPage({ params }: { params: Promise<{ hash: strin
               <dt>Priority fee (producer)</dt><dd><Fee value={t.fee_priority} /></dd>
               <dt>Account declared</dt><dd className={t.definition ? "mono" : undefined}>{t.definition ?? "no (not the account's first transaction)"}</dd>
               <dt>Execution</dt><dd><Execution t={t} s={status} /></dd>
+              {t.alerts.length > 0 && (
+                <>
+                  <dt>Held by</dt>
+                  <dd>
+                    {t.alerts.map((a: any) => (
+                      <div key={a.hash}>alert level {a.level} of watchtower <AddrLink address={a.watchtower} />, until {utc(a.expires_at)} · <TxLink hash={a.hash} /></div>
+                    ))}
+                  </dd>
+                </>
+              )}
+              {t.alert_level && <><dt>Alert</dt><dd>level {t.alert_level}, until {utc(t.alert_expires_at)}</dd></>}
               <dt>Signature</dt><dd><NotExposed what="signature" /></dd>
             </>
           )}

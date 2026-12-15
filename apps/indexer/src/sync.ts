@@ -133,8 +133,8 @@ function storeBlock(db: DatabaseSync, block: Block) {
     );
     t.transfers.forEach((x, idx) => insertTransfer.run(t.hash, block.hash, idx, x.recipient, x.amount, block.height));
   });
-  const insertRelease = db.prepare("INSERT INTO releases (block_hash, idx, tx_hash, sender, outcome) VALUES (?, ?, ?, ?, ?)");
-  block.releases?.forEach((r, idx) => insertRelease.run(block.hash, idx, r.hash, r.sender, r.outcome));
+  const insertRelease = db.prepare("INSERT INTO releases (block_hash, idx, tx_hash, sender, outcome, release_time) VALUES (?, ?, ?, ?, ?, ?)");
+  block.releases?.forEach((r, idx) => insertRelease.run(block.hash, idx, r.hash, r.sender, r.outcome, r.release_time));
   // A delayed transfer gives its recipients a record when it is released, not when it is requested.
   const recipientsOf = db.prepare("SELECT DISTINCT recipient FROM transfers WHERE tx_hash = ?");
   const paid = new Set(txs.filter((t) => t.effect === "paid").flatMap((t) => t.transfers.map((x) => x.recipient as string)));
@@ -233,11 +233,21 @@ async function refreshAccounts(db: DatabaseSync, node: Node, addresses: Hex[]) {
      ON CONFLICT(address) DO UPDATE SET exists_ = excluded.exists_, balance = excluded.balance, nonce = excluded.nonce,
        pool_tx = excluded.pool_tx, at_height = excluded.at_height, at_hash = excluded.at_hash`,
   );
+  const forget = db.prepare("DELETE FROM watched WHERE account = ?");
+  const watch = db.prepare("INSERT OR IGNORE INTO watched (account, watchtower) VALUES (?, ?)");
+  // The account holds its last alert only, and its nonce says whether that was its last transaction: if not, the level stays unknown.
+  const setAlert = db.prepare(
+    `UPDATE txs SET alert_level = ?, alert_expires_at = ? WHERE sender = ? AND nonce = ? AND action = 'alert'
+       AND (SELECT canonical FROM blocks WHERE hash = block_hash) = 1`,
+  );
   tx(db, () => {
     for (const a of answers) {
       if (a instanceof RpcError || !a) continue; // left as it was; the next block touching it refreshes it
       const acc = a as import("@zkorp/spq-client").Account;
       upsert.run(acc.address, acc.exists ? 1 : 0, acc.balance, acc.nonce, acc.pool_tx, acc.tip.height, acc.tip.hash);
+      forget.run(acc.address);
+      for (const w of [...(acc.config?.in_force.watchtowers ?? []), ...(acc.config?.pending_change?.change.watchtowers ?? [])]) watch.run(acc.address, w);
+      if (acc.alert) setAlert.run(acc.alert.level, acc.alert.expires_at, acc.address, acc.nonce - 1);
     }
   });
 }

@@ -36,6 +36,7 @@ export function route(db: DatabaseSync, method: string, url: URL): { status: num
   else if (name === "blocks" && !id) body = q.latestBlocks(db, limit, before);
   else if (name === "block" && key && (HASH.test(key) || HEIGHT.test(key))) body = q.block(db, key);
   else if (name === "tx" && key && HASH.test(key)) body = q.transaction(db, key);
+  else if (name === "new-recipients" && key && HASH.test(key)) body = q.newRecipients(db, key); // for apps/watchtower: not a public route of the gateway
   else if (name === "account" && key && HASH.test(key)) body = q.account(db, key, limit, before);
   else if (name === "reorgs" && !id) body = q.reorgs(db, limit);
   else if (name === "search" && !id) {

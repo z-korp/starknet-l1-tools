@@ -222,6 +222,14 @@ Check: `https://l1-rpc.cdn-zkorp.xyz/health` answers `{"status":"ok"}`, the expl
 `docker compose ... logs --tail 5 producer-0` shows `new tip` lines. The gateway takes about three
 minutes to start at its CPU cap (it derives the 256 faucet addresses).
 
+If the indexer's log says its database `was written by an older version`, the release changed the index's layout.
+Remove the index alone; it is read again from the node, and the chain is not touched:
+```bash
+docker compose -f deploy/compose.yml --env-file deploy/.env rm -sf indexer
+docker volume rm spq-devnet_indexer
+docker compose -f deploy/compose.yml --env-file deploy/.env up -d
+```
+
 ## Roll back
 
 Images are pinned in `deploy/.env` (and `deploy/images.lock` for loaded images), both kept out of the

@@ -42,6 +42,9 @@ CREATE TABLE IF NOT EXISTS txs (
   fee_burned TEXT,
   fee_priority TEXT,
   height INTEGER,
+  -- What an alert set on its watchtower's account, when the index saw it there: a block does not give it.
+  alert_level INTEGER,
+  alert_expires_at INTEGER,
   PRIMARY KEY (hash, block_hash)
 );
 
@@ -62,6 +65,7 @@ CREATE TABLE IF NOT EXISTS releases (
   tx_hash TEXT NOT NULL,
   sender TEXT NOT NULL,
   outcome TEXT NOT NULL,
+  release_time INTEGER,
   PRIMARY KEY (block_hash, idx)
 );
 CREATE INDEX IF NOT EXISTS releases_tx ON releases(tx_hash);
@@ -84,6 +88,14 @@ CREATE TABLE IF NOT EXISTS accounts (
   at_hash TEXT NOT NULL
 );
 
+-- The watchtowers each account names, or will once its pending change is in force, when it was last read.
+CREATE TABLE IF NOT EXISTS watched (
+  account TEXT NOT NULL,
+  watchtower TEXT NOT NULL,
+  PRIMARY KEY (account, watchtower)
+);
+CREATE INDEX IF NOT EXISTS watched_by ON watched(watchtower);
+
 CREATE TABLE IF NOT EXISTS reorgs (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   seen_at INTEGER NOT NULL,
@@ -95,6 +107,8 @@ CREATE TABLE IF NOT EXISTS reorgs (
   dropped_hashes TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS txs_sender_height ON txs(sender, height, position);
+CREATE INDEX IF NOT EXISTS txs_change ON txs(sender, height, position) WHERE action = 'change_definition';
+CREATE INDEX IF NOT EXISTS txs_alert ON txs(sender, alert_expires_at) WHERE alert_expires_at IS NOT NULL;
 CREATE INDEX IF NOT EXISTS transfers_recipient_height ON transfers(recipient, height);
 `;
 
@@ -103,7 +117,7 @@ export function openDb(path: string): DatabaseSync {
   db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
   // The index can always be rebuilt from the node, so an older layout is not migrated.
   const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((t) => t.name);
-  if (tables.includes("txs") && !tables.includes("records")) {
+  if (tables.includes("txs") && !tables.includes("watched")) {
     db.close();
     throw new Error(`${path} was written by an older version: remove it to index the chain again`);
   }

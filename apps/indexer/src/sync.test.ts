@@ -171,6 +171,14 @@ test("a delayed transfer is waiting until a canonical block releases or drops it
   assert.deepEqual([stateOf("d1"), stateOf("d2")], ["waiting", "waiting"]);
 });
 
+test("a config change cancels what its account has waiting, before the block that drops it", async () => {
+  const db = openDb(":memory:");
+  const change: TxBody = { ...tx("c1", ALICE, BOB, "0"), action: "change_definition", transfers: [], effect: null };
+  const blocks = chain("a", null, [[], [delayed("d1", ALICE, BOB, "5"), delayed("d2", BOB, ALICE, "5")], [change, delayed("d3", ALICE, BOB, "5")]]);
+  await syncOnce(db, fakeNode({ blocks }));
+  assert.deepEqual(["d1", "d2", "d3"].map((t) => (q.transaction(db, h(t)) as any).delayed), ["dropped", "waiting", "waiting"]);
+});
+
 test("a config change's gas is the rest of its block when nothing else is unknown", async () => {
   const db = openDb(":memory:");
   const change: TxBody = { ...tx("c1", ALICE, BOB, "0"), action: "change_definition", transfers: [], effect: null };
@@ -245,4 +253,55 @@ test("a recipient's record follows the branch that created it", async () => {
   state.blocks = [...base, ...b];
   await syncOnce(db, node);
   assert.deepEqual([gas("t3"), gas("t4")], [73_176, 73_176]);
+});
+
+test("a watchtower's alert: its level, the accounts that name it, the transfers it holds", async () => {
+  const db = openDb(":memory:");
+  const TOWER = h("tower");
+  const alertTx = (tag: string, nonce: number): TxBody => ({ ...tx(tag, TOWER, BOB, "0"), nonce, action: "alert", transfers: [], effect: null });
+  const T = 1_700_000_180; // the release time of every delayed() transfer
+  const base = chain("a", null, [[], [tx("p1", ALICE, BOB, "1"), delayed("d1", ALICE, BOB, "5"), delayed("d2", ALICE, h("carol"), "5")], [alertTx("al1", 0)]]);
+  const state = { blocks: base };
+  const fake = fakeNode(state);
+  let tower = { nonce: 1, alert: { level: 1, raised_at: 1_700_000_002, expires_at: T + 120 } };
+  const config = (watchtowers: Hex[], pending?: Hex[]) => ({ in_force: { watchtowers }, pending_change: pending ? { change: { watchtowers: pending } } : null });
+  let alice = config([TOWER]);
+  const node = { ...fake, batch: async (calls: Call[]) => (await fake.batch(calls)).map((a, i) => {
+    const address = (calls[i].params as { address?: Hex }).address;
+    return address === TOWER ? { ...(a as object), ...tower } : address === ALICE ? { ...(a as object), config: alice } : a;
+  }) } as Node;
+  await syncOnce(db, node);
+  const held = (tag: string) => (q.transaction(db, h(tag)) as any).alerts.map((a: any) => [a.hash, a.level, a.expires_at]);
+  assert.deepEqual(q.account(db, TOWER, 50).named_by, [ALICE]);
+  assert.deepEqual((q.account(db, TOWER, 50).history as any[]).map((x) => [x.alert_level, x.alert_expires_at]), [[1, T + 120]]);
+  assert.deepEqual([held("d1"), held("p1")], [[[h("al1"), 1, T + 120]], []]); // known before any block moves it
+
+  // Only a payment made counts: BOB was paid by p1, CAROL has a transfer waiting.
+  assert.deepEqual(q.newRecipients(db, h("d1")), []);
+  assert.deepEqual(q.newRecipients(db, h("d2")), [h("carol")]);
+  assert.equal(q.newRecipients(db, h("nope")), null);
+
+  // d1 is moved to the alert's end, then paid; d2 is canceled before its time. A later alert held neither.
+  const more = chain("a", base[2], [[], [], [alertTx("al2", 1)]]);
+  more[0].releases = [
+    { hash: h("d1"), sender: ALICE, outcome: "rescheduled", reason: null, release_time: T + 120 },
+    { hash: h("d2"), sender: ALICE, outcome: "dropped", reason: "canceled", release_time: null },
+  ];
+  more[1].releases = [{ hash: h("d1"), sender: ALICE, outcome: "released", reason: null, release_time: null }];
+  tower = { nonce: 2, alert: { level: 2, raised_at: T + 200, expires_at: T + 800 } };
+  state.blocks = [...base, ...more.slice(0, 2)];
+  alice = config([TOWER]);
+  await syncOnce(db, node);
+  state.blocks = [...base, ...more];
+  await syncOnce(db, node);
+  assert.deepEqual([held("d1"), held("d2")], [[[h("al1"), 1, T + 120]], []]);
+  assert.deepEqual((q.account(db, TOWER, 50).history as any[]).map((x) => x.alert_level), [2, 1]);
+
+  // An alert that is not its account's last transaction keeps an unknown level.
+  state.blocks = [...base, ...more, ...chain("a", more[2], [[alertTx("al3", 2), tx("t9", TOWER, BOB, "1"), tx("t8", ALICE, BOB, "1")]])];
+  tower = { ...tower, nonce: 4 };
+  alice = config([], [h("other")]);
+  await syncOnce(db, node);
+  assert.deepEqual((q.account(db, TOWER, 50).history as any[]).map((x) => x.alert_level), [null, null, 2, 1]);
+  assert.deepEqual([q.account(db, TOWER, 50).named_by, q.account(db, h("other"), 50).named_by], [[], [ALICE]]);
 });

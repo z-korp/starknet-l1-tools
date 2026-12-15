@@ -46,6 +46,12 @@ function Alerts({ own, watchtowers, now }: { own: Account["alert"]; watchtowers:
   );
 }
 
+/** The accounts among `listed` whose config in force names `watchtower`, read from the node. */
+async function namedBy(watchtower: Hex, listed: Hex[]): Promise<Hex[]> {
+  const accounts = await node.batch(listed.map((address) => ({ method: "spq_getAccount", params: { address } })));
+  return listed.filter((_, i) => (accounts[i] as Account).config?.in_force.watchtowers.includes(watchtower));
+}
+
 export default async function AccountPage({
   params,
   searchParams,
@@ -66,6 +72,7 @@ export default async function AccountPage({
     live && maybe(node.tip()),
     live?.config ? maybe(Promise.all(live.config.in_force.watchtowers.map((w) => node.account(w)))) : [],
   ]);
+  const clients = idx?.named_by.length ? await maybe(namedBy(address, idx.named_by)) : [];
   const history: any[] = idx?.history ?? [];
   const last = history.at(-1);
   return (
@@ -99,6 +106,13 @@ export default async function AccountPage({
           {live && tip && watchtowers ? <Alerts own={live.alert} watchtowers={watchtowers} now={tip.timestamp} /> : <p className="note">Node unreachable.</p>}
         </section>
       </div>
+      {idx?.named_by.length > 0 && clients?.length !== 0 && (
+        <section className="card">
+          <h2>Accounts that name this watchtower</h2>
+          {clients?.map((a) => <div key={a}><AddrLink address={a} /></div>) ?? <p className="note">Node unreachable.</p>}
+          <p className="note">An alert has no target: it holds the transfers of every one of them.{idx.named_by.length === 50 && " Only the latest are listed."}</p>
+        </section>
+      )}
       <section className="card">
         <h2>History</h2>
         {history.length === 0 ? (
@@ -118,7 +132,7 @@ export default async function AccountPage({
                     {h.direction === "sent" ? <span className="pill warn">out</span> : <span className="pill ok">in</span>}
                     {h.delayed && <> <DelayedPill state={h.delayed} /></>}
                   </td>
-                  <td>{h.action === "alert" ? "alert" : h.action === "change_definition" ? "config change" : h.direction === "sent" ? `${h.transfer_count} recipient(s)` : <AddrLink address={h.counterparty} />}</td>
+                  <td>{h.action === "alert" ? <>alert{h.alert_level && <> level {h.alert_level}, until {utc(h.alert_expires_at)}</>}</> : h.action === "change_definition" ? "config change" : h.direction === "sent" ? `${h.transfer_count} recipient(s)` : <AddrLink address={h.counterparty} />}</td>
                   <td className="num">{h.amount !== "0" && (h.direction === "sent" ? "−" : "+")}{amount(h.amount)}</td>
                   <td className="num">{h.direction === "sent" ? <Fee value={h.fee_burned === null ? null : String(BigInt(h.fee_burned) + BigInt(h.fee_priority))} /> : ""}</td>
                 </tr>

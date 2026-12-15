@@ -4,10 +4,16 @@ import { isHash } from "@zkorp/spq-client";
 const BLOCK_COLS = `hash, height, parent_hash, timestamp, gas, base_price, reward_address, tx_list_commitment, tx_count,
   burned, priority_fees, canonical`;
 
-/** Where the delayed transfer of `t` stands on the canonical chain; NULL for a transaction that has none. */
+/**
+ * Where the delayed transfer of `t` stands on the canonical chain; NULL for a transaction that has none. Any
+ * config change cancels the transfers its account has waiting, though their blocks drop them only once due.
+ */
 const DELAYED = `CASE WHEN t.effect = 'delayed' THEN COALESCE(
     (SELECT r.outcome FROM releases r JOIN blocks rb ON rb.hash = r.block_hash
-     WHERE r.tx_hash = t.hash AND rb.canonical = 1 AND r.outcome <> 'rescheduled'), 'waiting') END AS delayed`;
+     WHERE r.tx_hash = t.hash AND rb.canonical = 1 AND r.outcome <> 'rescheduled'),
+    (SELECT 'dropped' FROM txs c JOIN blocks cb ON cb.hash = c.block_hash
+     WHERE c.sender = t.sender AND c.action = 'change_definition' AND (c.height, c.position) > (t.height, t.position) AND cb.canonical = 1 LIMIT 1),
+    'waiting') END AS delayed`;
 
 export function status(db: DatabaseSync) {
   const head = db.prepare("SELECT hash, height FROM blocks WHERE canonical = 1 ORDER BY height DESC LIMIT 1").get() ?? null;
@@ -58,7 +64,48 @@ export function transaction(db: DatabaseSync, hash: string) {
   const transfers = db
     .prepare("SELECT idx, recipient, amount FROM transfers WHERE tx_hash = ? AND block_hash = ? ORDER BY idx")
     .all(hash, rows[0].block_hash as string);
-  return { ...rows[0], transfers, inclusions: rows.map((r) => ({ block_hash: r.block_hash, height: r.height, canonical: r.canonical })) };
+  return { ...rows[0], transfers, alerts: alertsHolding(db, rows[0]), inclusions: rows.map((r) => ({ block_hash: r.block_hash, height: r.height, canonical: r.canonical })) };
+}
+
+/**
+ * The alerts that moved the delayed transfer `t`, or will when it comes due: those of the watchtowers its
+ * sender names that end after its own release time, up to the last time a block moved it to. One raised
+ * before the transfer already counts in that release time.
+ */
+function alertsHolding(db: DatabaseSync, t: Record<string, any>) {
+  if (t.effect !== "delayed" || !t.canonical) return [];
+  const moved = db
+    .prepare("SELECT MAX(r.release_time) AS at FROM releases r JOIN blocks b ON b.hash = r.block_hash WHERE r.tx_hash = ? AND b.canonical = 1")
+    .get(t.hash)!.at as number | null;
+  const until = t.delayed === "waiting" ? Number.MAX_SAFE_INTEGER : (moved ?? t.release_time);
+  return db
+    .prepare(
+      `SELECT a.hash, a.sender AS watchtower, a.alert_level AS level, a.alert_expires_at AS expires_at
+       FROM watched w JOIN txs a ON a.sender = w.watchtower JOIN blocks b ON b.hash = a.block_hash
+       WHERE w.account = ?1 AND b.canonical = 1 AND a.alert_expires_at BETWEEN ?2 AND ?3
+         AND (a.alert_expires_at > ?2 OR a.height <= ?4)
+       ORDER BY a.height DESC LIMIT 10`,
+    )
+    .all(t.sender, t.release_time, until, t.height);
+}
+
+/** The recipients of transaction `hash` that its sender had never paid before it; null until it is indexed. */
+export function newRecipients(db: DatabaseSync, hash: string): string[] | null {
+  const t = db
+    .prepare("SELECT t.block_hash, t.sender, t.height FROM txs t JOIN blocks b ON b.hash = t.block_hash WHERE t.hash = ? AND b.canonical = 1")
+    .get(hash);
+  if (!t) return null;
+  // A transfer still waiting, or canceled, has paid nobody.
+  return db
+    .prepare(
+      `SELECT DISTINCT x.recipient FROM transfers x WHERE x.tx_hash = ?1 AND x.block_hash = ?2 AND NOT EXISTS (
+         SELECT 1 FROM txs p JOIN blocks b ON b.hash = p.block_hash JOIN transfers y ON y.tx_hash = p.hash AND y.block_hash = p.block_hash
+         WHERE p.sender = ?3 AND p.height <= ?4 AND p.hash <> ?1 AND b.canonical = 1 AND y.recipient = x.recipient
+           AND (p.effect = 'paid' OR EXISTS (SELECT 1 FROM releases r JOIN blocks rb ON rb.hash = r.block_hash
+             WHERE r.tx_hash = p.hash AND rb.canonical = 1 AND r.outcome = 'released')))`,
+    )
+    .all(hash, t.block_hash, t.sender, t.height)
+    .map((r) => r.recipient as string);
 }
 
 /**
@@ -72,7 +119,7 @@ export function account(db: DatabaseSync, address: string, limit: number, before
   const sent = db
     .prepare(
       `SELECT t.hash, t.height, b.timestamp, t.position, 'sent' AS direction, t.sender AS counterparty,
-         t.action, ${DELAYED}, t.total_amount AS amount, t.fee_burned, t.fee_priority,
+         t.action, t.alert_level, t.alert_expires_at, ${DELAYED}, t.total_amount AS amount, t.fee_burned, t.fee_priority,
          (SELECT COUNT(*) FROM transfers x WHERE x.tx_hash = t.hash AND x.block_hash = t.block_hash) AS transfer_count
        FROM txs t JOIN blocks b ON b.hash = t.block_hash
        WHERE t.sender = ?1 AND t.height < ?2 AND b.canonical = 1
@@ -111,7 +158,9 @@ export function account(db: DatabaseSync, address: string, limit: number, before
   const rewards = db
     .prepare("SELECT COUNT(*) AS blocks, MAX(height) AS last_height FROM blocks WHERE canonical = 1 AND reward_address = ?")
     .get(address);
-  return { address, state, history, rewards };
+  // As last read: the explorer checks each one's config on the node.
+  const named_by = db.prepare("SELECT account FROM watched WHERE watchtower = ? ORDER BY rowid DESC LIMIT 50").all(address).map((r) => r.account);
+  return { address, state, history, rewards, named_by };
 }
 
 export function reorgs(db: DatabaseSync, limit: number) {
