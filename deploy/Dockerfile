@@ -13,6 +13,7 @@ COPY apps/gateway/package.json apps/gateway/
 COPY apps/indexer/package.json apps/indexer/
 COPY apps/explorer/package.json apps/explorer/
 COPY apps/wallet/package.json apps/wallet/
+COPY apps/watchtower/package.json apps/watchtower/
 
 # Everything, for the two Next.js builds.
 FROM src AS build

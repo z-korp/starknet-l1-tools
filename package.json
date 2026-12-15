@@ -14,7 +14,8 @@
   "scripts": {
     "test": "node --test deploy/guide.test.ts && npm test --workspaces --if-present",
     "e2e": "node --test e2e/devnet.test.ts",
-    "typecheck": "tsc -p e2e && tsc -p packages/client && tsc -p packages/wallet-core && tsc -p apps/indexer && tsc -p apps/gateway && npm run typecheck -w apps/explorer && npm run typecheck -w apps/wallet"
+    "e2e:watchtower": "node --test e2e/watchtower.test.ts",
+    "typecheck": "tsc -p e2e && tsc -p packages/client && tsc -p packages/wallet-core && tsc -p apps/indexer && tsc -p apps/gateway && tsc -p apps/watchtower && npm run typecheck -w apps/explorer && npm run typecheck -w apps/wallet"
   },
   "devDependencies": {
     "@types/node": "24.19.4",

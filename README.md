@@ -22,6 +22,7 @@ value.
 | `packages/wallet-core` | Wallet core: 24-word phrase to a 48-byte seed per network (HKDF-SHA-256, genesis hash in the info), encrypted vault (AES-256-GCM, PBKDF2 600,000), and the upstream signer in WebAssembly, pinned (`signer/SOURCE.md`). |
 | `apps/wallet` | Devnet web wallet v0.1: create or import, lock, balance, history from the indexer, send with a fee preview, tracking to 6 blocks deep, devnet faucet. |
 | `apps/gateway` | The public RPC entry: only the six `spq_*` methods, bounded bodies and batches, per-IP rate limits, a capped devnet faucet, read-only indexer routes. |
+| `apps/watchtower` | Demonstration watchtower for a devnet: three detection rules, alerts (dry run by default), and a [scenario to replay](apps/watchtower/README.md). |
 | `deploy/` | How the public devnet runs: Docker Compose for the VPS and for the miner, image builds, [threat model](deploy/THREATS.md). |
 | `devnet/Dockerfile` | The upstream devnet in Docker (`scripts/devnet.sh` as is, API on `0.0.0.0:9545`). |
 | `docs/rpc-notes.md` | Real answers of every RPC method, captured on a devnet. |
@@ -112,8 +113,9 @@ docker exec -u 0 spq-devnet sh -c 'apt-get -qq update && apt-get -qq install -y 
 - Not exposed by the node API, so shown as such: the Bitcoin AuxPoW seal, work, the proven height, signatures.
 - Delayed transfers: waiting, released or dropped, the release time, and whether a watchtower's alert moved it.
 - On an account's page, its rules (delays, watchtowers, guardian, a pending change) and the alerts that hold it.
-- Not exposed by the node API either: the list of transfers an account has waiting, what a past
-  config change changed, the level of a past alert.
+- On a watchtower's page, the accounts that name it and its past alerts; on a delayed transfer's, the alerts that hold it.
+- Not exposed by the node API either: the list of transfers an account has waiting, what a past config change
+  changed, the level of a past alert (the indexer keeps the level of those it sees as they happen, not of older ones).
 
 ## More screenshots
 
@@ -129,6 +131,7 @@ docker exec -u 0 spq-devnet sh -c 'apt-get -qq update && apt-get -qq install -y 
 npm test          # client, indexer (reorgs included), wallet core (vault, derivation, signer), explorer formatting
 npm run typecheck
 npm run e2e       # against a running devnet (step 1): faucet, transfer, explorer pages; build the explorer first
+npm run e2e:watchtower   # same needs, about ten minutes: the watchtower's demonstration
 ```
 
 ## License

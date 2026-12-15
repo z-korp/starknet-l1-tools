@@ -1,0 +1,60 @@
+/**
+ * The watchtower's demonstration end to end, against a running devnet with the defaults of README.md: about
+ * ten minutes. Starts the indexer and the explorer, runs the demonstration, and reads it back in the pages.
+ *   npm run build -w apps/explorer && npm run e2e:watchtower
+ */
+import { after, test } from "node:test";
+import assert from "node:assert/strict";
+import { spawn, type ChildProcess } from "node:child_process";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const SPQ_RPC_URL = process.env.SPQ_RPC_URL ?? "http://127.0.0.1:9545/v0";
+const [INDEXER_PORT, EXPLORER_PORT] = ["18788", "13001"];
+const INDEXER_URL = `http://127.0.0.1:${INDEXER_PORT}`;
+const EXPLORER_URL = `http://127.0.0.1:${EXPLORER_PORT}`;
+const root = join(import.meta.dirname, "..");
+const children: ChildProcess[] = [];
+after(() => children.forEach((c) => c.kill()));
+
+function start(args: string[], cwd: string, env: Record<string, string>) {
+  const child = spawn(process.execPath, args, { cwd: join(root, cwd), env: { ...process.env, SPQ_RPC_URL, INDEXER_URL, EXPLORER_URL, ...env }, stdio: ["ignore", "pipe", "inherit"] });
+  children.push(child);
+  let out = "";
+  child.stdout!.on("data", (d) => (out += d));
+  return new Promise<{ code: number | null; out: string }>((r) => child.on("close", (code) => r({ code, out })));
+}
+const page = async (url: string) => {
+  const r = await fetch(url);
+  assert.equal(r.status, 200, url);
+  return (await r.text()).replace(/<script.*?<\/script>/gs, "").replace(/<!--.*?-->/g, "");
+};
+
+test("the demonstration: an alert, a transfer pushed back, a cancellation, and all of it in the explorer", async () => {
+  start(["src/main.ts"], "apps/indexer", { INDEXER_DB: join(mkdtempSync(join(tmpdir(), "spq-wt-")), "indexer.db"), INDEXER_PORT });
+  start([join(root, "node_modules/next/dist/bin/next"), "start", "-p", EXPLORER_PORT], "apps/explorer", {});
+  for (let i = 0; !(await fetch(`${EXPLORER_URL}/reorgs`).then((r) => r.ok, () => false)); i++) {
+    assert.ok(i < 60, "the explorer did not start");
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+  const { code, out } = await start(["src/demo.ts"], "apps/watchtower", {});
+  console.log(out);
+  assert.equal(code, 0);
+
+  const [tower, account] = [...out.matchAll(/=== .*(\/account\/0x\w{64})/g)].map((m) => m[1]);
+  const [normal, suspicious] = [...out.matchAll(/=== .*\/tx\/(0x\w{64})/g)].map((m) => m[1]);
+  const line = (tag: string, hash: string) => out.split("\n").filter((l) => l.includes(`| ${tag} |`) && l.includes(hash)).join("\n");
+  assert.match(line("OK", normal), /no rule fired/);
+  assert.match(line("SUSPICIOUS", suspicious), /rule large-amount[^]*rule new-recipient/);
+  assert.match(line("RAISED", suspicious), /level 2 \(600 s\)/);
+  assert.match(line("ENDED", suspicious), /dropped: canceled/);
+  assert.equal(line("RAISED", normal) + line("SUSPICIOUS", normal), "");
+
+  const towerPage = await page(EXPLORER_URL + tower);
+  for (const text of ["alert level 2", "Accounts that name this watchtower", account]) assert.ok(towerPage.includes(text), `watchtower page: ${text}`);
+  const held = await page(`${EXPLORER_URL}/tx/${suspicious}`);
+  for (const text of ["canceled by a config change", "Held by", "alert level 2 of watchtower", tower]) assert.ok(held.includes(text), `transfer page: ${text}`);
+  assert.match(await page(EXPLORER_URL + account), /dropped/);
+  assert.ok(!(await page(`${EXPLORER_URL}/tx/${normal}`)).includes("Held by"), "the normal transfer was held by nothing");
+});
