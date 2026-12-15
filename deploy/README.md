@@ -1,7 +1,7 @@
 # Deploying the public devnet
 
-A public Starknet L1 **devnet** (no value, resettable): two block producers, an API node, the indexer, the RPC
-gateway, the explorer and the wallet on one VPS, published only through a Cloudflare tunnel, and their miners on
+A public Starknet L1 **devnet** (no value, resettable): two block producers, an API node, the indexer, the
+watchtower (dry run), the RPC gateway, the explorer and the wallet on one VPS, published only through a Cloudflare tunnel, and their miners on
 another machine, reaching the producers over Tailscale. Nothing is compiled on the VPS: images are built by the
 `Images` workflow (`.github/workflows/images.yml`), pinned by digest, and either pulled from ghcr.io or loaded by
 hand (see "Images"). Read [`THREATS.md`](THREATS.md) before deploying.
@@ -22,6 +22,8 @@ examples below use the defaults, one level under `cdn-zkorp.xyz` so that the zon
    network rpc (internal)      ├──────────────┬────┤            l1-rpc.cdn-zkorp.xyz → gateway:8080
                                ▼              ▼    ▼
                               api ◀──────── indexer
+                               ▲              ▲
+                               └─ watchtower ─┘   (dry run: reads only, nothing reaches it)
    network p2p (internal)      │
                      producer-0 ◀──▶ producer-1
                          ▲               ▲
@@ -38,7 +40,7 @@ examples below use the defaults, one level under `cdn-zkorp.xyz` so that the zon
 | Internet (via Cloudflare) | Wallet static files | `l1-wallet.cdn-zkorp.xyz` → `wallet:8080` |
 | Internet (via Cloudflare) | `POST /v0` with the six `spq_*` methods; `GET /api/...` read-only indexer routes; browsers may call it from the wallet's origin only (CORS) | `l1-rpc.cdn-zkorp.xyz` → `gateway:8080` |
 | Miner's host only, over the tailnet | The producers' mining port (password), through two TCP relays | `$TAILSCALE_IP:9000`, `:9001` |
-| Nobody outside Docker | The node API (`api:9545`), the peer ports, the indexer (`indexer:8787`), any metrics (none enabled) | internal networks, no published port |
+| Nobody outside Docker | The node API (`api:9545`), the peer ports, the indexer (`indexer:8787`), the watchtower (it listens on nothing), any metrics (none enabled) | internal networks, no published port |
 
 No container publishes a port on `0.0.0.0`. cloudflared is the only container with Internet egress, and it
 sits on the `edge` network only: even a misconfigured tunnel route cannot reach a node or the indexer.
@@ -90,7 +92,7 @@ cloudflared tunnel --config deploy/cloudflared/config.yml ingress validate
 
 ## Images
 
-Five images are ours (`spq-node`, `spq-indexer`, `spq-gateway`, `spq-explorer`, `spq-wallet`); the others
+Six images are ours (`spq-node`, `spq-indexer`, `spq-watchtower`, `spq-gateway`, `spq-explorer`, `spq-wallet`); the others
 (cloudflared, socat) are public images pinned by digest in `compose.yml`. The `Images` workflow builds ours and
 lists their digests in its summary. The wallet is built for the hostnames in the repository variables
 `SPQ_RPC_URL` and `SPQ_EXPLORER_URL` (default `https://l1-rpc.cdn-zkorp.xyz` and `https://l1.cdn-zkorp.xyz`).
@@ -114,7 +116,7 @@ sh deploy/images/export.sh deploy/.env.registry out/     # the ghcr.io/...@sha25
 ```
 `export.sh` pulls each image by digest and tags it `spq.invalid/<name>:sha256-<image id>`. The `.invalid` domain
 is reserved (RFC 2606): no registry can ever serve that name, so a missing image fails at once instead of being
-looked up on Docker Hub. The script then saves the five images into one archive and writes `images.lock`, with
+looked up on Docker Hub. The script then saves the six images into one archive and writes `images.lock`, with
 each image's id, its config digest and its registry reference. Finally it prints the registry digests (compare
 them with the `Images` workflow's summary) and the SHA-256 of the archive and of the lock.
 
@@ -123,13 +125,13 @@ never into `/tmp`. Then, before loading anything:
 ```bash
 cd ~/xfer
 printf '%s  spq-images.tar\n%s  images.lock\n' <sum of the archive> <sum of the lock> | sha256sum -c   # typed from the admin screen
-tar -xOf spq-images.tar manifest.json | grep -o '"RepoTags":\[[^]]*\]'    # only the five spq.invalid/ names
+tar -xOf spq-images.tar manifest.json | grep -o '"RepoTags":\[[^]]*\]'    # only the six spq.invalid/ names
 ```
 Then, as the account that runs the stack:
 ```bash
 docker load -i <archive>
 install -m 600 <lock> deploy/images.lock
-# in deploy/.env: the five SPQ_*_IMAGE lines from images.lock, and SPQ_PULL_POLICY=never
+# in deploy/.env: the six SPQ_*_IMAGE lines from images.lock, and SPQ_PULL_POLICY=never
 sh deploy/preflight.sh deploy/.env deploy/images.lock
 ```
 The lock is trusted because its checksum was compared with the administration machine's screen, not because
@@ -185,6 +187,7 @@ miner is refused. To change the password, do this again, then `up -d` on the ser
    - the credentials file and cloudflared's uid;
    - that no `cert.pem` is present;
    - the form of the mining credential's hash;
+   - the watchtower's mode, dry-run or live;
    - each loaded image;
    - the wallet image is built for these hostnames.
 6. **Host firewall** (root): install `deploy/firewall/vps.sh` as `/usr/local/sbin/spq-firewall.sh`, and
@@ -262,7 +265,7 @@ still works but opens an empty account at a new address, and old links in the ex
 before doing it.
 
 **Before the outage** (the old chain keeps running):
-1. Run the `Images` workflow on the reviewed commit, load or pull the five new images on the server, and the new
+1. Run the `Images` workflow on the reviewed commit, load or pull the new images on the server, and the new
    node image on the miner's host ("Images"). The old images stay: they are the way back.
 2. Make the mining credential ("Mining credential").
 3. Keep the old configuration, on both machines: `cp -p deploy/.env deploy/.env.previous`, and the same for
@@ -279,7 +282,7 @@ before doing it.
    docker compose -f deploy/compose.yml --env-file deploy/.env down
    git fetch --tags && git checkout <reviewed tag>
    ```
-   Now fill in `deploy/.env` (the five new `SPQ_*_IMAGE` lines and `SPQ_MINING_AUTH`) and put the new
+   Now fill in `deploy/.env` (the new `SPQ_*_IMAGE` lines and `SPQ_MINING_AUTH`) and put the new
    `deploy/images.lock` in place. Then, as one command, which removes nothing unless preflight ends with 0 failed
    check(s) (without `deploy/images.lock` when the images come from the registry):
    ```bash
@@ -303,6 +306,53 @@ run of these files, the reset took 12 s and the gateway answered 3 minutes later
 minute: plan for 10 minutes of outage, 30 if something needs a look.
 Afterwards, on the miner's host, `docker volume rm spq-miner_miner`: the old miner was a node and left its copy
 of the chain.
+
+## Move from `devnet-2026-12-15` to the next tag: the chain stays
+
+The node does not change (upstream `e3c2130` still): **the chain is not reset**, and neither the producers, the API
+node, the relays, the tunnel nor the miner's host is touched. What changes: a new gateway, explorer and wallet, the
+new watchtower (dry run), and an indexer whose database has another layout. Its volume, `spq-devnet_indexer`, is the
+**only** one to remove: it is read again from the node.
+
+**Before the outage** (everything keeps running):
+1. Run the `Images` workflow on the reviewed commit, if the merge did not.
+2. On the server:
+   ```bash
+   cp -p deploy/.env deploy/.env.previous                  # and deploy/images.lock, if images are loaded by hand
+   docker volume ls -q | grep spq-devnet_                  # four volumes: producer-0, producer-1, api, indexer
+   git fetch --tags && git checkout <reviewed tag>
+   ```
+3. In `deploy/.env`: the new `SPQ_GATEWAY_IMAGE`, `SPQ_INDEXER_IMAGE`, `SPQ_EXPLORER_IMAGE` and `SPQ_WALLET_IMAGE`, and
+   two new lines, `SPQ_WATCHTOWER_IMAGE` and `SPQ_WATCHTOWER_MODE=dry-run`. **Leave `SPQ_NODE_IMAGE` as it is**, even if
+   the workflow lists another digest: a new one would restart the producers for nothing.
+4. Pull or load the images ("Images"), then `sh deploy/preflight.sh deploy/.env [deploy/images.lock]`: 0 failed check(s).
+
+**The outage**, as one command, which removes nothing unless preflight passes:
+```bash
+sh deploy/preflight.sh deploy/.env deploy/images.lock \
+  && docker compose -f deploy/compose.yml --env-file deploy/.env rm -sf indexer \
+  && docker volume rm spq-devnet_indexer \
+  && docker compose -f deploy/compose.yml --env-file deploy/.env up -d
+```
+
+**Expect** blocks to go on throughout, the RPC (so the wallet's and the explorer's data) to be away for 2 to 3 minutes,
+the time the new gateway takes to start at 0.10 CPU, and the explorer's and wallet's pages for about 15 seconds. Measured
+locally with these limits, on a chain of 800 nearly empty blocks, read again in seconds; a longer or busier chain takes
+longer, and the explorer's lists stay incomplete meanwhile. Announce 10 minutes.
+
+**Check:**
+- `docker compose ... ps`: the producers and `api` were not recreated, and `watchtower` becomes `healthy`;
+- the explorer's height continues from where it was, and its indexer catches up with it;
+- `docker compose ... logs watchtower` starts with `DRY RUN: nothing is sent`;
+- `/health` answers, and the wallet sends a transfer.
+
+**To go back**, check out the old tag, then:
+```bash
+cp deploy/.env.previous deploy/.env                        # and deploy/images.lock
+docker compose -f deploy/compose.yml --env-file deploy/.env rm -sf indexer
+docker volume rm spq-devnet_indexer
+docker compose -f deploy/compose.yml --env-file deploy/.env up -d --remove-orphans     # stops the watchtower
+```
 
 ## The miner
 
@@ -329,12 +379,13 @@ of the chain.
 |---|---|---|
 | producer-0, producer-1, api | 0.15 each | 256 MB each |
 | indexer | 0.10 | 256 MB |
+| watchtower | 0.05 | 128 MB |
 | gateway | 0.10 | 128 MB |
 | explorer | 0.15 | 384 MB |
 | wallet (Caddy) | 0.03 | 64 MB |
 | cloudflared | 0.10 | 128 MB |
 | two relays | 0.02 each | 32 MB each |
-| **Total** | **0.97 CPU** | **≈ 1.8 GB** |
+| **Total** | **1.02 CPU** | **≈ 1.9 GB** |
 
 Logs are capped at 3 × 10 MB per container. Storage was not measured over a long run: a fresh chain of 52
 blocks takes 240 KB per node (mostly the database's fixed overhead) and each transaction keeps its ~8 KB

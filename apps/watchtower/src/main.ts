@@ -1,6 +1,5 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { SpqClient, TX_FORMAT, type Hex, type TxBody } from "@zkorp/spq-client";
-import { fundedKey, initSignerSync } from "@zkorp/spq-wallet-core/signer";
 import { examine, levelToRaise, type Limits } from "./rules.ts";
 
 const env = (name: string, d: number) => {
@@ -10,7 +9,8 @@ const env = (name: string, d: number) => {
 };
 const INDEXER = process.env.INDEXER_URL ?? "http://127.0.0.1:8787";
 const POLL_MS = env("POLL_MS", 1000);
-const LIVE = process.argv.includes("--live");
+const mode = process.argv[2] ?? "--dry-run";
+if (mode !== "--dry-run" && mode !== "--live") throw new Error(`unknown mode "${mode}": --dry-run or --live`);
 const limits: Limits = {
   largePct: env("LARGE_PCT", 50),
   newRecipientPct: env("NEW_RECIPIENT_PCT", 10),
@@ -23,32 +23,50 @@ const LOOK_BACK = env("LOOK_BACK_BLOCKS", 100);
 const node = new SpqClient(process.env.SPQ_RPC_URL ?? "http://127.0.0.1:9545/v0");
 const log = (...parts: string[]) => console.log([new Date().toISOString(), ...parts].join(" | "));
 
-initSignerSync({ module: readFileSync(new URL(import.meta.resolve("@zkorp/spq-wallet-core/signer.wasm"))) });
 const net = await node.network();
 if (net.tx_format !== TX_FORMAT) throw new Error(`the node's tx_format is "${net.tx_format}", not "${TX_FORMAT}"`);
-// A devnet's watchtowers are three of its funded accounts (248, 250 and 252 of 256): their keys are public.
-const key = fundedKey(net, env("WATCHTOWER_INDEX", 248));
-const me = key.address as Hex;
+const me = (process.env.WATCHTOWER_ADDRESS ?? net.delay_params.watchtowers[0]) as Hex;
 if (!net.delay_params.watchtowers.includes(me)) throw new Error(`${me} is not on the network's watchtower list`);
+
+/** The watchtower's key. A dry run never loads the signer: it has nothing to sign an alert with. */
+async function liveKey() {
+  const { fundedKey, initSignerSync } = await import("@zkorp/spq-wallet-core/signer");
+  initSignerSync({ module: readFileSync(new URL(import.meta.resolve("@zkorp/spq-wallet-core/signer.wasm"))) });
+  // A devnet's watchtowers are three of its funded accounts: their keys are public.
+  const key = [248, 250, 252].map((i) => fundedKey(net, i)).find((k) => k.address === me);
+  if (!key) throw new Error(`no key for ${me}: only a devnet's funded watchtowers have a public one`);
+  return key;
+}
+const key = mode === "--live" ? await liveKey() : null;
 const delays = net.delay_params.alert_delays_seconds;
-log(LIVE ? "LIVE: alerts are sent" : "DRY RUN: nothing is sent (--live to send)", `watchtower ${me}`);
+log(key ? "LIVE: alerts are sent" : "DRY RUN: nothing is sent (--live to send)", `watchtower ${me}`);
 
 /** The delayed transactions read so far, of the accounts that name this watchtower. */
 const seen = new Map<Hex, { sender: Hex; at: number }>();
 /** Those a rule fired on, until they no longer wait; `held` once an alert holds them long enough. */
 const flagged = new Map<Hex, { sender: Hex; at: number; level: number; rules: string; held: boolean }>();
 
+const started = Date.now() / 1000;
+/** A dry run leaves no trace on the chain: after a restart, it decides again on what still waits, and says so. */
+const describe = (hash: Hex, t: { sender: Hex; at: number }) =>
+  [`account ${t.sender}`, `transfer ${hash}`, ...(t.at < started ? ["requested before this start"] : [])];
+
 async function read(tx: TxBody, at: number) {
   if (tx.effect !== "delayed" || seen.has(tx.hash)) return;
   const sender = await node.account(tx.sender);
   if (!sender.config?.in_force.watchtowers.includes(me)) return;
+  const s = await node.transactionStatus(tx.hash);
+  if (s.status !== "included") return; // a reorg under way: read again with the new blocks
+  // Read back, and settled since: it only counts for a burst.
+  if (s.delayed?.state !== "waiting") return void seen.set(tx.hash, { sender: tx.sender, at });
   const r = await fetch(`${INDEXER}/api/new-recipients/${tx.hash}`, { signal: AbortSignal.timeout(10_000) });
   if (!r.ok) throw new Error(`the indexer does not have ${tx.hash} yet (HTTP ${r.status})`); // read again at the next poll
   const newRecipients = (await r.json()) as string[];
   seen.set(tx.hash, { sender: tx.sender, at });
+  if (seen.size > 10_000) seen.delete(seen.keys().next().value!); // the oldest: anyone can name a watchtower
   const recent = [...seen.values()].filter((s) => s.sender === tx.sender && s.at > at - limits.burstSecs && s.at <= at).length;
   const found = examine({ transfers: tx.transfers, balance: sender.balance, newRecipients, recent }, limits);
-  const what = [`account ${tx.sender}`, `transfer ${tx.hash}`];
+  const what = describe(tx.hash, { sender: tx.sender, at });
   if (!found.length) return log("OK", ...what, "no rule fired");
   for (const f of found) log("SUSPICIOUS", ...what, `rule ${f.rule}`, f.why, `asks for level ${f.level}`);
   flagged.set(tx.hash, { sender: tx.sender, at, level: Math.max(...found.map((f) => f.level)), rules: found.map((f) => f.rule).join(", "), held: false });
@@ -64,7 +82,7 @@ async function raise() {
   for (const [hash, f] of flagged) {
     const s = await node.transactionStatus(hash);
     if (s.status !== "included" || !s.delayed) continue; // a reorg took it out: it may come back
-    const what = [`account ${f.sender}`, `transfer ${hash}`];
+    const what = describe(hash, f);
     if (s.delayed.state !== "waiting") {
       flagged.delete(hash);
       log("ENDED", ...what, s.delayed.reason ? `${s.delayed.state}: ${s.delayed.reason}` : s.delayed.state);
@@ -80,7 +98,7 @@ async function raise() {
   }
   if (!level) return;
   const what = [`level ${level} (${delays[level - 1]} s)`, active ? `above the active level ${active.level}` : "no alert was active", because];
-  if (!LIVE) {
+  if (!key) {
     flagged.clear(); // said once
     return log("WOULD RAISE", ...what);
   }
@@ -111,6 +129,8 @@ for (;;) {
     }
     if (flagged.size) await raise();
     failures = 0;
+    // For a container's health check: everything up to the tip has been read and decided on.
+    if (process.env.HEALTH_FILE) writeFileSync(process.env.HEALTH_FILE, "");
   } catch (e) {
     // One or two in a row are normal: the indexer reads a block a moment after the node has it.
     if (++failures % 10 === 3) log("ERROR", `${failures} in a row`, e instanceof Error ? e.message : String(e));

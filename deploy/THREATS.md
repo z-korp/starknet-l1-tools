@@ -20,6 +20,15 @@ is outside this repository.
 | Read data it should not | A devnet node holds only public chain data. The indexer's routes are read-only, `GET` only, identifiers validated, SQL parameterized, pages of at most 100 rows. |
 | Make one account's history cost the indexer its whole history | An account's page walks the `(sender, height)` and `(recipient, height)` indexes down from the cursor and stops after the page: the cost is the page's, whatever the account holds (regression test: 20,000 transactions of 16 transfers to one address). |
 
+## Watchtower (no public name)
+
+| An attacker tries to | What stops it |
+|---|---|
+| Reach it | It listens on nothing, publishes no port, and is on the `rpc` network only. |
+| Make it send a transaction | It runs dry unless `SPQ_WATCHTOWER_MODE=live` is set in `deploy/.env`. A dry run never loads the signer, so it has nothing to sign with (test in `apps/watchtower`: the same chain makes the live mode send, and the dry run ask for no submission). |
+| Make it delay everyone who names it, with one odd transfer from an account of their own | Nothing, in live mode: an alert has no target and anyone can name a watchtower. In a dry run it only writes a line. See "Before live mode" in `apps/watchtower/README.md`. |
+| Fill its memory or its log | It keeps at most 10,000 transfers; 128 MB and 0.05 CPU caps, log capped like the others. |
+
 ## Explorer: `l1.cdn-zkorp.xyz`
 
 | An attacker tries to | What stops it |
@@ -77,7 +86,7 @@ is outside this repository.
 
 ## Containers and the host
 
-- Caps: 0.97 CPU and ~1.8 GB of memory in total, logs capped at 30 MB per container.
+- Caps: 1.02 CPU and ~1.9 GB of memory in total, logs capped at 30 MB per container.
 - No container shares the host's network, PID or IPC namespace; none is privileged; all drop every capability,
   set `no-new-privileges` and have a read-only root filesystem.
 - Internal networks have no route to the Internet, but they are still Docker bridges with a host address: without

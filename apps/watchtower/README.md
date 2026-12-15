@@ -38,6 +38,10 @@ npm start -w apps/watchtower              # dry run: says what it would raise, s
 npm start -w apps/watchtower -- --live    # raises alerts
 ```
 
+A dry run holds no key: it does not load the code that signs. It leaves no trace on the chain either, so after a restart
+it decides again on the transfers still waiting, and marks those lines `requested before this start`. In live mode the
+alert is on the chain, and a restart raises it only once.
+
 It reads each new block for delayed transfers, keeps those whose sender names the watchtower, and applies three rules:
 
 | Rule | Fires when a transaction | Level | Settings (default) |
@@ -49,8 +53,19 @@ It reads each new block for delayed transfers, keeps those whose sender names th
 The highest level asked for wins. It raises nothing when the account's own delay is already as long. When an alert is
 already active, it goes up only if that alert is lower than asked, or ends before half the time asked. Every decision is one line with its reason: the account, the transfer, the rule, the level.
 
-Other settings: `SPQ_RPC_URL`, `INDEXER_URL`, `WATCHTOWER_INDEX` (the funded account to use: 248, 250 or 252),
-`POLL_MS` (1000), and `LOOK_BACK_BLOCKS` (100), how far back it looks for waiting transfers when it starts.
+Other settings: `SPQ_RPC_URL`, `INDEXER_URL`, `WATCHTOWER_ADDRESS` (the first on the network's list),
+`POLL_MS` (1000), `HEALTH_FILE` (touched each time everything up to the tip has been decided on), and `LOOK_BACK_BLOCKS` (100), how far back it looks for waiting transfers when it starts.
+
+## Before live mode
+
+The [public devnet's deployment](../../deploy/README.md) runs the service dry. Live mode (`SPQ_WATCHTOWER_MODE=live`) has
+one danger a dry run does not: **an alert has no target, and anyone can name a watchtower.** A stranger who names it and
+sends one odd transfer from an account of their own makes it delay every account that names it, by up to 20 minutes
+on a devnet, and again as often as they like.
+
+So run it live only where you know every account that names the watchtower (its page in the explorer lists them), such
+as a local devnet. For a watchtower strangers can name, first restrict it to a list of accounts it agreed to
+watch, and ignore the others. **This service has no such list**: it has to be written before live mode on a public network.
 
 ## Limits
 
@@ -69,6 +84,6 @@ Other settings: `SPQ_RPC_URL`, `INDEXER_URL`, `WATCHTOWER_INDEX` (the funded acc
 ## Tests
 
 ```bash
-npm test -w apps/watchtower       # the rules
+npm test -w apps/watchtower       # the rules, and that a dry run sends nothing
 npm run build -w apps/explorer && npm run e2e:watchtower   # the demonstration and its explorer pages, on a running devnet
 ```

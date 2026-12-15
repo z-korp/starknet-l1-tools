@@ -41,17 +41,13 @@ const delayed = async (hash: Hex) => ((await node.transactionStatus(hash)) as Ex
 
 // An alert left by an earlier run would hold this one's first transfer: take a watchtower that has none.
 const { timestamp } = await node.tip();
-const free = [];
-for (const i of [248, 250, 252]) {
-  const { alert } = await node.account(fundedKey(net, i).address as Hex);
-  if (!alert || alert.expires_at <= timestamp) free.push(i);
-}
-if (!free.length) throw new Error("the three watchtowers of this devnet have an active alert: wait for the first to expire");
-const tower = fundedKey(net, free[0]).address as Hex;
+const towers = await Promise.all(net.delay_params.watchtowers.map((w) => node.account(w)));
+const tower = towers.find(({ alert }) => !alert || alert.expires_at <= timestamp)?.address;
+if (!tower) throw new Error("every watchtower of this devnet has an active alert: wait for the first to expire");
 
 say(`The watchtower service starts, live: ${EXPLORER}/account/${tower}`);
 const service = spawn(process.execPath, [join(import.meta.dirname, "main.ts"), "--live"], {
-  env: { ...process.env, WATCHTOWER_INDEX: String(free[0]) },
+  env: { ...process.env, WATCHTOWER_ADDRESS: tower },
   stdio: "inherit",
 });
 process.on("exit", () => service.kill());

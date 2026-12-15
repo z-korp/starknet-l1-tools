@@ -1,5 +1,5 @@
 # Public Starknet L1 devnet: two block producers, an API node, the indexer, the RPC gateway,
-# the explorer and the wallet, published only through a Cloudflare tunnel. No miner here: it runs
+# the watchtower, the explorer and the wallet, published only through a Cloudflare tunnel. No miner here: it runs
 # elsewhere (deploy/miner) and calls the producers' mining ports over Tailscale, through the two relays.
 # See deploy/README.md. Every value marked :? must be set in deploy/.env (see .env.example).
 
@@ -89,6 +89,25 @@ services:
     cpus: 0.1
     mem_limit: 256m
 
+  # Reads the chain and says which alerts it would raise (apps/watchtower). Nothing reaches it, and it sends
+  # nothing unless SPQ_WATCHTOWER_MODE is "live". It calls the node itself: the gateway refuses alerts.
+  watchtower:
+    <<: *hardened
+    image: ${SPQ_WATCHTOWER_IMAGE:?}
+    pull_policy: ${SPQ_PULL_POLICY:-never}
+    command: [node, apps/watchtower/src/main.ts, "--${SPQ_WATCHTOWER_MODE:-dry-run}"]
+    environment: { SPQ_RPC_URL: "http://api:9545/v0", INDEXER_URL: "http://indexer:8787", POLL_MS: "2000" }
+    # It touches this file each time it has read and decided on everything up to the node's tip.
+    healthcheck:
+      test: ["CMD-SHELL", "find /tmp/healthy -mmin -1 | grep -q ."]
+      interval: 30s
+      retries: 2
+      start_period: 120s
+    networks: [rpc]
+    depends_on: [api, indexer]
+    cpus: 0.05
+    mem_limit: 128m
+
   # The only public way to the node and to the indexer (see apps/gateway).
   gateway:
     <<: *hardened
@@ -151,7 +170,7 @@ services:
 networks:
   # Producers, the API node and the miner relays: the peer protocol and the mining port.
   p2p: { internal: true, driver_opts: { com.docker.network.bridge.name: spq-p2p } }
-  # The API node and its readers: indexer, gateway, explorer.
+  # The API node and its readers: indexer, watchtower, gateway, explorer.
   rpc:
     internal: true
     driver_opts: { com.docker.network.bridge.name: spq-rpc }

@@ -1,5 +1,5 @@
-# The four application images of the public devnet, built from the repository root:
-#   docker build -f deploy/Dockerfile --target <gateway|indexer|explorer|wallet> .
+# The five application images of the public devnet, built from the repository root:
+#   docker build -f deploy/Dockerfile --target <gateway|indexer|watchtower|explorer|wallet> .
 # Base images are pinned by digest. Runtime images run as a non-root user and hold no build tools.
 
 FROM node:24.22.2-bookworm-slim@sha256:01d566e8d94d8c619591d78652babfccd3c6992a3dffa9ed5ab39e11cf6c70e9 AS node
@@ -22,12 +22,13 @@ COPY packages packages
 COPY apps apps
 COPY deploy/wallet deploy/wallet
 
-# Production dependencies of the two plain Node services only (no Next.js).
+# Production dependencies of the three plain Node services only (no Next.js).
 FROM src AS services
-RUN npm ci --ignore-scripts --omit=dev --no-audit --no-fund -w apps/gateway -w apps/indexer
+RUN npm ci --ignore-scripts --omit=dev --no-audit --no-fund -w apps/gateway -w apps/indexer -w apps/watchtower
 COPY packages packages
 COPY apps/gateway apps/gateway
 COPY apps/indexer apps/indexer
+COPY apps/watchtower apps/watchtower
 
 FROM node AS gateway
 WORKDIR /app
@@ -46,6 +47,13 @@ USER node
 ENV NODE_ENV=production INDEXER_HOST=0.0.0.0 INDEXER_PORT=8787 INDEXER_DB=/data/indexer.db
 EXPOSE 8787
 CMD ["node", "apps/indexer/src/main.ts"]
+
+FROM node AS watchtower
+WORKDIR /app
+COPY --from=services /app /app
+USER node
+ENV NODE_ENV=production HEALTH_FILE=/tmp/healthy
+CMD ["node", "apps/watchtower/src/main.ts", "--dry-run"]
 
 FROM build AS explorer-build
 RUN npm run build -w apps/explorer

@@ -1,5 +1,5 @@
 #!/bin/sh
-# On an administration machine that can read the ghcr.io packages: pull the five images pinned in
+# On an administration machine that can read the ghcr.io packages: pull the six images pinned in
 # an env file, and export them for a server that has no registry access (no GitHub token there).
 #   sh deploy/images/export.sh <env file with ghcr.io/...@sha256:... references> <output dir>
 # Writes <output dir>/spq-images.tar and <output dir>/images.lock, then prints their SHA-256 sums:
@@ -16,7 +16,7 @@ out=$2
 mkdir -p "$out"
 : > "$out/images.lock"
 names=""
-for var in SPQ_NODE_IMAGE SPQ_INDEXER_IMAGE SPQ_GATEWAY_IMAGE SPQ_EXPLORER_IMAGE SPQ_WALLET_IMAGE; do
+for var in SPQ_NODE_IMAGE SPQ_INDEXER_IMAGE SPQ_WATCHTOWER_IMAGE SPQ_GATEWAY_IMAGE SPQ_EXPLORER_IMAGE SPQ_WALLET_IMAGE; do
   ref=$(sed -n "s/^$var=//p" "$env" | tail -n 1)
   echo "$ref" | grep -Eq '@sha256:[0-9a-f]{64}$' || { echo "$var must be pinned by digest, got '$ref'" >&2; exit 1; }
   docker pull -q "$ref" >/dev/null
@@ -37,7 +37,7 @@ while read -r line; do
   [ -n "$config" ] || { echo "no config digest for $local in the archive" >&2; exit 1; }
   echo "$line" | awk -v c="$config" '{ $3 = c; print }'
 done < "$out/images.lock" > "$out/images.lock.tmp" && mv "$out/images.lock.tmp" "$out/images.lock"
-# The archive must carry exactly these five tags and nothing else.
+# The archive must carry exactly these six tags and nothing else.
 tags=$(echo "$manifest" | grep -o '"RepoTags":\[[^]]*\]' | sed 's/^"RepoTags":\[//; s/\]$//' | tr ',' '\n' | tr -d '"' | sort)
 [ "$tags" = "$(cut -d' ' -f1 "$out/images.lock" | cut -d= -f2- | sort)" ] || { echo "unexpected tags in the archive: $tags" >&2; exit 1; }
 echo "Exported. Lines for the server's deploy/.env:"
