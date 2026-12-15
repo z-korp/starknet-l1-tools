@@ -62,10 +62,14 @@ grep -Eq "^SPQ_MINING_AUTH='miner:[0-9a-f]{32}[$][0-9a-f]{64}'$" "$env" && ok "S
   || ko "SPQ_MINING_AUTH must be 'miner:<salt>\$<hash>', single quotes included (deploy/README.md, \"Mining credential\")"
 
 echo "== watchtower"
-case "$(get SPQ_WATCHTOWER_MODE)" in
-  dry-run|"") ok "the watchtower runs dry: it sends nothing" ;;
+# The command compose will run, not the line in the file: compose also reads "export X=", "X: " and "X = ".
+mode=$(docker compose -f deploy/compose.yml --env-file "$env" config 2>/dev/null \
+  | grep -A 1 'apps/watchtower/src/main\.ts' | sed -n '2s/^[^-]*- *["'\'']\{0,1\}--\([^"'\'']*\).*$/\1/p')
+case "$mode" in
+  dry-run) ok "the watchtower runs dry: it sends nothing" ;;
   live) ok "the watchtower is LIVE: it will send alerts (apps/watchtower/README.md, \"Before live mode\")" ;;
-  *) ko "SPQ_WATCHTOWER_MODE='$(get SPQ_WATCHTOWER_MODE)' is neither dry-run nor live" ;;
+  "") ko "docker compose config does not give the watchtower's command: run it to see why" ;;
+  *) ko "SPQ_WATCHTOWER_MODE='$mode' is neither dry-run nor live" ;;
 esac
 
 echo "== images"

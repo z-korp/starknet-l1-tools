@@ -318,14 +318,19 @@ new watchtower (dry run), and an indexer whose database has another layout. Its 
 1. Run the `Images` workflow on the reviewed commit, if the merge did not.
 2. On the server:
    ```bash
-   cp -p deploy/.env deploy/.env.previous                  # and deploy/images.lock, if images are loaded by hand
+   cp -pn deploy/.env deploy/.env.devnet-2026-12-15        # the way back: -n, so that doing this again keeps it
+   cp -pn deploy/images.lock deploy/images.lock.devnet-2026-12-15      # only if images are loaded by hand
    docker volume ls -q | grep spq-devnet_                  # four volumes: producer-0, producer-1, api, indexer
    git fetch --tags && git checkout <reviewed tag>
    ```
+   Not `.env.previous`: the move before this one may have left its own there.
 3. In `deploy/.env`: the new `SPQ_GATEWAY_IMAGE`, `SPQ_INDEXER_IMAGE`, `SPQ_EXPLORER_IMAGE` and `SPQ_WALLET_IMAGE`, and
    two new lines, `SPQ_WATCHTOWER_IMAGE` and `SPQ_WATCHTOWER_MODE=dry-run`. **Leave `SPQ_NODE_IMAGE` as it is**, even if
    the workflow lists another digest: a new one would restart the producers for nothing.
 4. Pull or load the images ("Images"), then `sh deploy/preflight.sh deploy/.env [deploy/images.lock]`: 0 failed check(s).
+   Loaded by hand: `export.sh` wants the node's image too. Give it the **old** one, whose `ghcr.io/...@sha256:...`
+   reference ends the `SPQ_NODE_IMAGE` line of the server's current `deploy/images.lock`. With another, the new lock
+   does not match `deploy/.env` and preflight refuses.
 
 **The outage**, as one command, which removes nothing unless preflight passes:
 ```bash
@@ -334,6 +339,9 @@ sh deploy/preflight.sh deploy/.env deploy/images.lock \
   && docker volume rm spq-devnet_indexer \
   && docker compose -f deploy/compose.yml --env-file deploy/.env up -d
 ```
+
+If it stops **after** the volume is removed (`up -d` failed), do not run it again as it is: it would stop at `docker
+volume rm`, as the volume is gone. Fix the cause and run its last line alone, `docker compose ... up -d`.
 
 **Expect** blocks to go on throughout, the RPC (so the wallet's and the explorer's data) to be away for 2 to 3 minutes,
 the time the new gateway takes to start at 0.10 CPU, and the explorer's and wallet's pages for about 15 seconds. Measured
@@ -348,7 +356,7 @@ longer, and the explorer's lists stay incomplete meanwhile. Announce 10 minutes.
 
 **To go back**, check out the old tag, then:
 ```bash
-cp deploy/.env.previous deploy/.env                        # and deploy/images.lock
+cp -p deploy/.env.devnet-2026-12-15 deploy/.env            # and deploy/images.lock, if images are loaded by hand
 docker compose -f deploy/compose.yml --env-file deploy/.env rm -sf indexer
 docker volume rm spq-devnet_indexer
 docker compose -f deploy/compose.yml --env-file deploy/.env up -d --remove-orphans     # stops the watchtower
