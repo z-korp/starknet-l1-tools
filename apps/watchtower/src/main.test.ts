@@ -19,29 +19,38 @@ const network = {
 const TOWER = fundedKey(network as unknown as NetworkInfo, 248).address;
 network.delay_params.watchtowers = [TOWER];
 
-/** Runs the service with `args` on a chain where ACCOUNT, which names TOWER, has sent 60% of its balance to a stranger. */
-async function run(args: string[], until: (out: string, sent: string[]) => boolean) {
+interface Chain { transfers?: number; delay?: number; indexer?: (hash: string) => number; env?: Record<string, string> }
+
+/**
+ * Runs the service with `args` on a chain where ACCOUNT, which names TOWER, has sent 60% of its balance to a stranger,
+ * `transfers` times, each waiting `delay` seconds. `indexer` gives the HTTP status it answers for a transfer.
+ */
+async function run(args: string[], until: (out: string, sent: string[]) => boolean, { transfers = 1, delay = 180, indexer = () => 200, env = {} }: Chain = {}) {
   const sent: string[] = []; // raw transactions
   const asked = new Set<string>();
+  const followed = new Map<string, number>(); // how many times each transfer's status was asked
   const now = Math.floor(Date.now() / 1000) + 60; // after the start
-  const tx = { hash: h(0xf), sender: ACCOUNT, action: "transfers", effect: "delayed", transfers: [{ recipient: h(0xb), amount: "600" }] };
+  const txs = Array.from({ length: transfers }, (_, i) => ({ hash: h(0xf00 + i), sender: ACCOUNT, action: "transfers", effect: "delayed", transfers: [{ recipient: h(0xb), amount: "600" }] }));
   const answer: Record<string, (p: any) => unknown> = {
     spq_getNetwork: () => network,
     spq_getTip: () => ({ hash: h(1), height: 0, timestamp: now, next_base_price: "1" }),
-    spq_getBlock: () => ({ hash: h(1), height: 0, parent_hash: h(0), timestamp: now, transactions: [tx] }),
-    spq_getTransactionStatus: () => ({ status: "included", delayed: { state: "waiting", release_time: now + 180 } }),
+    spq_getBlock: () => ({ hash: h(1), height: 0, parent_hash: h(0), timestamp: now, transactions: txs }),
+    spq_getTransactionStatus: ({ hash }) => (followed.set(hash, (followed.get(hash) ?? 0) + 1), { status: "included", delayed: { state: "waiting", release_time: now + delay } }),
     spq_getAccount: ({ address }) => ({ address, balance: "1000", nonce: 0, pool_tx: null, alert: null, config: { in_force: { watchtowers: address === ACCOUNT ? [TOWER] : [] } } }),
     spq_submitTransaction: ({ transaction }) => (sent.push(transaction), { hash: h(2), status: "pool" }),
   };
   const server = createServer(async (req, res) => {
-    if (req.method === "GET") return void res.end(JSON.stringify([h(0xb)])); // the indexer: a recipient never paid
+    if (req.method === "GET") { // the indexer: a recipient never paid
+      const status = indexer(req.url!.split("/").at(-1)!);
+      return void res.writeHead(status).end(JSON.stringify(status === 200 ? [h(0xb)] : null));
+    }
     let body = "";
     for await (const c of req) body += c;
     res.end(JSON.stringify(JSON.parse(body).map((c: { id: number; method: string; params: unknown }) => (asked.add(c.method), { jsonrpc: "2.0", id: c.id, result: answer[c.method](c.params) }))));
   }).listen(0, "127.0.0.1");
   await new Promise((r) => server.once("listening", r));
   const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  const child = spawn(process.execPath, [join(import.meta.dirname, "main.ts"), ...args], { env: { ...process.env, SPQ_RPC_URL: url, INDEXER_URL: url, POLL_MS: "20" } });
+  const child = spawn(process.execPath, [join(import.meta.dirname, "main.ts"), ...args], { env: { ...process.env, SPQ_RPC_URL: url, INDEXER_URL: url, POLL_MS: "20", ...env } });
   let out = "";
   child.stdout.on("data", (d) => (out += d));
   child.stderr.on("data", (d) => (out += d));
@@ -52,7 +61,7 @@ async function run(args: string[], until: (out: string, sent: string[]) => boole
   child.kill();
   await exited;
   server.close();
-  return { out, sent, asked, exitCode };
+  return { out, sent, asked, followed, exitCode };
 }
 
 for (const args of [[], ["--dry-run"]]) {
@@ -70,6 +79,37 @@ test("the same chain makes the live mode send an alert: the test above would see
   assert.match(out, /RAISED \| level 2/);
   const alert = decode(sent[0]);
   assert.deepEqual([alert.action, alert.sender], ["alert", TOWER]);
+});
+
+test("a transfer the indexer never answers for is decided on without it, and does not hold the next one", async () => {
+  const { out } = await run([], (out) => out.includes("WOULD RAISE"), { transfers: 2, indexer: (hash) => (hash === h(0xf00) ? 500 : 200), env: { INDEXER_WAIT_SECS: "1" } });
+  const of = (n: number) => out.split("\n").filter((l) => l.includes(h(n)) && !l.includes("in a row")).map((l) => l.split(" | ").slice(1).join(" | "));
+  assert.match(of(0xf00)[0], /^ERROR .*without the new-recipient rule/);
+  assert.match(of(0xf00)[1], /^SUSPICIOUS .*rule large-amount/);
+  assert.ok(!of(0xf00).some((l) => l.includes("| rule new-recipient")), out);
+  assert.ok(of(0xf01).some((l) => l.includes("| rule new-recipient")), out);
+});
+
+test("while the indexer is away, only the first transfer waits for it", async () => {
+  const { out } = await run([], (out) => out.includes("WOULD RAISE"), { transfers: 5, indexer: () => 500, env: { INDEXER_WAIT_SECS: "2" } });
+  const at = out.split("\n").filter((l) => l.includes("without the new-recipient rule")).map((l) => Date.parse(l.split(" | ")[0]));
+  assert.equal(at.length, 5, out);
+  assert.ok(at[4] - at[0] < 2000, `${at[4] - at[0]} ms`);
+});
+
+test("a transfer that waits long enough by itself is not followed", async () => {
+  const { out, followed } = await run([], (out) => out.includes("NO ALERT"), { delay: 172_800 });
+  assert.match(out, /SUSPICIOUS .*rule large-amount/);
+  assert.equal(out.match(/NO ALERT/g)?.length, 1);
+  assert.doesNotMatch(out, /WOULD RAISE/);
+  assert.equal(followed.get(h(0xf00)), 1); // read once, then left alone over some fifty polls
+});
+
+test("it follows no more than MAX_FLAGGED suspicious transfers", async () => {
+  // Live, since a dry run forgets them once said. This chain never shows the alert: each poll asks about all it follows.
+  const { followed } = await run(["--live"], (_, sent) => sent.length > 1, { transfers: 5, env: { MAX_FLAGGED: "2" } });
+  const again = [...followed].filter(([, n]) => n > 1).map(([hash]) => hash);
+  assert.deepEqual(again, [h(0xf03), h(0xf04)]);
 });
 
 test("an unknown mode stops the service", async () => {

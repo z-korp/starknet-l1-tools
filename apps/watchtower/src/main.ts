@@ -19,6 +19,10 @@ const limits: Limits = {
 };
 /** How far back it reads when it starts or after a reorg, to find the transfers already waiting. */
 const LOOK_BACK = env("LOOK_BACK_BLOCKS", 100);
+/** How long one transfer waits for the indexer's answer before it is decided on without it. */
+const INDEXER_WAIT_SECS = env("INDEXER_WAIT_SECS", 60);
+/** How many suspicious transfers it follows: each is a call to the node at every poll. */
+const MAX_FLAGGED = env("MAX_FLAGGED", 1000);
 
 const node = new SpqClient(process.env.SPQ_RPC_URL ?? "http://127.0.0.1:9545/v0");
 const log = (...parts: string[]) => console.log([new Date().toISOString(), ...parts].join(" | "));
@@ -51,6 +55,33 @@ const started = Date.now() / 1000;
 const describe = (hash: Hex, t: { sender: Hex; at: number }) =>
   [`account ${t.sender}`, `transfer ${hash}`, ...(t.at < started ? ["requested before this start"] : [])];
 
+/** When the indexer first failed to answer for the transfer being read, and when one was last decided on without it, in ms. */
+let silentSince: number | null = null;
+let gaveUpAt = 0;
+
+/**
+ * The recipients its sender had never paid; null when the indexer has not answered for INDEXER_WAIT_SECS, or
+ * not even once when the transfer before met the same silence: an outage does not cost that wait for each.
+ */
+async function newRecipientsOf(hash: Hex): Promise<string[] | null> {
+  try {
+    const r = await fetch(`${INDEXER}/api/new-recipients/${hash}`, { signal: AbortSignal.timeout(10_000) });
+    if (!r.ok) throw new Error(`the indexer does not have ${hash} yet (HTTP ${r.status})`);
+    const list = (await r.json()) as string[];
+    silentSince = null;
+    gaveUpAt = 0;
+    return list;
+  } catch (e) {
+    const now = Date.now();
+    silentSince ??= now;
+    if (now - silentSince < INDEXER_WAIT_SECS * 1000 && now - gaveUpAt >= INDEXER_WAIT_SECS * 1000) throw e; // read again at the next poll
+    silentSince = null;
+    gaveUpAt = now;
+    log("ERROR", `transfer ${hash}`, "decided on without the new-recipient rule", e instanceof Error ? e.message : String(e));
+    return null;
+  }
+}
+
 async function read(tx: TxBody, at: number) {
   if (tx.effect !== "delayed" || seen.has(tx.hash)) return;
   const sender = await node.account(tx.sender);
@@ -59,9 +90,7 @@ async function read(tx: TxBody, at: number) {
   if (s.status !== "included") return; // a reorg under way: read again with the new blocks
   // Read back, and settled since: it only counts for a burst.
   if (s.delayed?.state !== "waiting") return void seen.set(tx.hash, { sender: tx.sender, at });
-  const r = await fetch(`${INDEXER}/api/new-recipients/${tx.hash}`, { signal: AbortSignal.timeout(10_000) });
-  if (!r.ok) throw new Error(`the indexer does not have ${tx.hash} yet (HTTP ${r.status})`); // read again at the next poll
-  const newRecipients = (await r.json()) as string[];
+  const newRecipients = (await newRecipientsOf(tx.hash)) ?? [];
   seen.set(tx.hash, { sender: tx.sender, at });
   if (seen.size > 10_000) seen.delete(seen.keys().next().value!); // the oldest: anyone can name a watchtower
   const recent = [...seen.values()].filter((s) => s.sender === tx.sender && s.at > at - limits.burstSecs && s.at <= at).length;
@@ -69,7 +98,10 @@ async function read(tx: TxBody, at: number) {
   const what = describe(tx.hash, { sender: tx.sender, at });
   if (!found.length) return log("OK", ...what, "no rule fired");
   for (const f of found) log("SUSPICIOUS", ...what, `rule ${f.rule}`, f.why, `asks for level ${f.level}`);
-  flagged.set(tx.hash, { sender: tx.sender, at, level: Math.max(...found.map((f) => f.level)), rules: found.map((f) => f.rule).join(", "), held: false });
+  const level = Math.max(...found.map((f) => f.level));
+  if (!levelToRaise(null, at, level, s.delayed.release_time, delays)) return log("NO ALERT", ...what, "it already waits that long by itself");
+  flagged.set(tx.hash, { sender: tx.sender, at, level, rules: found.map((f) => f.rule).join(", "), held: false });
+  if (flagged.size > MAX_FLAGGED) flagged.delete(flagged.keys().next().value!); // the oldest: the likeliest to be held already
 }
 
 /** Raises at most one alert: the highest level a waiting flagged transfer still needs. */

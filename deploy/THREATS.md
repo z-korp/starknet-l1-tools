@@ -27,7 +27,8 @@ is outside this repository.
 | Reach it | It listens on nothing, publishes no port, and is on the `rpc` network only. |
 | Make it send a transaction | It runs dry unless `SPQ_WATCHTOWER_MODE=live` is set in `deploy/.env`. A dry run never loads the signer, so it has nothing to sign with (test in `apps/watchtower`: the same chain makes the live mode send, and the dry run ask for no submission). |
 | Make it delay everyone who names it, with one odd transfer from an account of their own | Nothing, in live mode: an alert has no target and anyone can name a watchtower. In a dry run it only writes a line. See "Before live mode" in `apps/watchtower/README.md`. |
-| Fill its memory or its log | It keeps at most 10,000 transfers; 128 MB and 0.05 CPU caps, log capped like the others. |
+| Stall it on one transfer, or bury it under many | What it asks the indexer costs the transfer asked about, not its sender's history. Without an answer for a minute, it decides without that rule and goes on. It follows at most 1,000 suspicious transfers, each a call to the node at every poll, and none that already waits as long as the alert would last: past 1,000 it forgets the oldest. |
+| Fill its memory or its log | It remembers at most 10,000 transfers, to count bursts; 128 MB and 0.05 CPU caps, log capped like the others. |
 
 ## Explorer: `l1.cdn-zkorp.xyz`
 

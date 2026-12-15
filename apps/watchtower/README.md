@@ -50,10 +50,12 @@ It reads each new block for delayed transfers, keeps those whose sender names th
 | `new-recipient` | sends a fair share of the balance to addresses the account never paid | 1 | `NEW_RECIPIENT_PCT` (10) |
 | `burst` | is one of many from the account in a short time | 1 | `BURST_COUNT` (5), `BURST_SECS` (600) |
 
-The highest level asked for wins. It raises nothing when the account's own delay is already as long. When an alert is
+The highest level asked for wins. It raises nothing when the account's own delay is already as long (`NO ALERT`). When an alert is
 already active, it goes up only if that alert is lower than asked, or ends before half the time asked. Every decision is one line with its reason: the account, the transfer, the rule, the level.
 
 Other settings: `SPQ_RPC_URL`, `INDEXER_URL`, `WATCHTOWER_ADDRESS` (the first on the network's list),
+`INDEXER_WAIT_SECS` (60: without an answer from the indexer for that long, it decides on a transfer without the
+`new-recipient` rule, and says so), `MAX_FLAGGED` (1000 suspicious transfers followed at most),
 `POLL_MS` (1000), `HEALTH_FILE` (touched each time everything up to the tip has been decided on), and `LOOK_BACK_BLOCKS` (100), how far back it looks for waiting transfers when it starts.
 
 ## Before live mode
@@ -84,6 +86,6 @@ watch, and ignore the others. **This service has no such list**: it has to be wr
 ## Tests
 
 ```bash
-npm test -w apps/watchtower       # the rules, and that a dry run sends nothing
+npm test -w apps/watchtower       # the rules, that a dry run sends nothing, and what it does without the indexer
 npm run build -w apps/explorer && npm run e2e:watchtower   # the demonstration and its explorer pages, on a running devnet
 ```
