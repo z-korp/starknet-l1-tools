@@ -89,20 +89,18 @@ function alertsHolding(db: DatabaseSync, t: Record<string, any>) {
     .all(t.sender, t.release_time, until, t.height);
 }
 
-/** The recipients of transaction `hash` that its sender had never paid before it; null until it is indexed. */
+/** The recipients of delayed transaction `hash` that its sender had not paid by its block; null until it is indexed. */
 export function newRecipients(db: DatabaseSync, hash: string): string[] | null {
   const t = db
     .prepare("SELECT t.block_hash, t.sender, t.height FROM txs t JOIN blocks b ON b.hash = t.block_hash WHERE t.hash = ? AND b.canonical = 1")
     .get(hash);
   if (!t) return null;
-  // A transfer still waiting, or canceled, has paid nobody.
+  // A transfer still waiting, or canceled, has paid nobody: it is not in `paid`.
   return db
     .prepare(
       `SELECT DISTINCT x.recipient FROM transfers x WHERE x.tx_hash = ?1 AND x.block_hash = ?2 AND NOT EXISTS (
-         SELECT 1 FROM txs p JOIN blocks b ON b.hash = p.block_hash JOIN transfers y ON y.tx_hash = p.hash AND y.block_hash = p.block_hash
-         WHERE p.sender = ?3 AND p.height <= ?4 AND p.hash <> ?1 AND b.canonical = 1 AND y.recipient = x.recipient
-           AND (p.effect = 'paid' OR EXISTS (SELECT 1 FROM releases r JOIN blocks rb ON rb.hash = r.block_hash
-             WHERE r.tx_hash = p.hash AND rb.canonical = 1 AND r.outcome = 'released')))`,
+         SELECT 1 FROM paid p JOIN blocks b ON b.hash = p.block_hash
+         WHERE p.sender = ?3 AND p.recipient = x.recipient AND b.canonical = 1 AND b.height <= ?4)`,
     )
     .all(hash, t.block_hash, t.sender, t.height)
     .map((r) => r.recipient as string);

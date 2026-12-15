@@ -255,6 +255,29 @@ test("a recipient's record follows the branch that created it", async () => {
   assert.deepEqual([gas("t3"), gas("t4")], [73_176, 73_176]);
 });
 
+test("whom a sender has paid follows the branch, whether paid at once or released", async () => {
+  const db = openDb(":memory:");
+  const CAROL = h("carol"), DAVE = h("dave");
+  const base = chain("a", null, [[], [delayed("d1", ALICE, CAROL, "5")]]);
+  const ask = (tag: string) => delayed(tag, ALICE, CAROL, "1");
+  // Branch a: d1 is released, DAVE is paid at once. BOB's payment to CAROL is not ALICE's.
+  const a = chain("a", base[1], [[ask("q1"), tx("t1", BOB, CAROL, "1")], [tx("t2", ALICE, DAVE, "1")], [ask("q2"), delayed("q3", ALICE, DAVE, "1"), delayed("q4", DAVE, ALICE, "1")]]);
+  a[1].releases = [{ hash: h("d1"), sender: ALICE, outcome: "released", reason: null, release_time: null }];
+  const state = { blocks: [...base, ...a] };
+  const node = fakeNode(state);
+  await syncOnce(db, node);
+  const fresh = (tag: string) => q.newRecipients(db, h(tag));
+  assert.deepEqual([fresh("q1"), fresh("q2"), fresh("q3"), fresh("q4")], [[CAROL], [], [], [ALICE]]);
+  // Branch b: neither payment was made when q5 and q6 are asked; DAVE is paid later.
+  state.blocks = [...base, ...chain("b", base[1], [[], [ask("q5"), delayed("q6", ALICE, DAVE, "1")], [tx("t3", ALICE, DAVE, "1")], [delayed("q7", ALICE, DAVE, "1")]])];
+  await syncOnce(db, node);
+  assert.deepEqual([fresh("q5"), fresh("q6"), fresh("q7"), fresh("q2")], [[CAROL], [DAVE], [], null]);
+  // Back to branch a, one block longer: what it paid counts again.
+  state.blocks = [...base, ...a, ...chain("a", a[2], [[], [ask("q8")]])];
+  await syncOnce(db, node);
+  assert.deepEqual([fresh("q2"), fresh("q3"), fresh("q8")], [[], [], []]);
+});
+
 test("a watchtower's alert: its level, the accounts that name it, the transfers it holds", async () => {
   const db = openDb(":memory:");
   const TOWER = h("tower");

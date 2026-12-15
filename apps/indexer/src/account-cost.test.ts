@@ -59,13 +59,38 @@ test("regression: an account's page costs the page, not the account's history", 
   assert.deepEqual(q.account(db, VICTIM, 3, 100).history.map((x) => x.height), [99, 98, 97]);
 });
 
-test("an index of the older transaction format is refused, not mixed with the new chain", () => {
+test("an index of an older layout is refused, not mixed with the new one", () => {
   const path = `${process.env.TEMP ?? "/tmp"}/idx-old-${process.pid}.db`;
-  const old = new DatabaseSync(path);
-  old.exec("CREATE TABLE txs (hash TEXT NOT NULL, block_hash TEXT NOT NULL, definition TEXT, height INTEGER)");
-  old.close();
-  assert.throws(() => openDb(path), /older version.*remove it/);
-  rmSync(path, { force: true }); // closed by openDb: Windows would refuse otherwise
+  for (const missing of ["watched", "paid"]) {
+    openDb(path).close();
+    const old = new DatabaseSync(path);
+    old.exec(`DROP TABLE paid; ${missing === "watched" ? "DROP TABLE watched" : ""}`);
+    old.close();
+    assert.throws(() => openDb(path), /older version.*remove it/, missing);
+    rmSync(path, { force: true }); // closed by openDb: Windows would refuse otherwise
+  }
+});
+
+test("what a sender never paid costs the transfer asked about, not the sender's history", () => {
+  const db = openDb(":memory:");
+  const N = 30_000;
+  fill(db, N);
+  db.exec(`UPDATE txs SET sender = '${h("ee", 1)}'`); // one sender, 16 transfers a block
+  const pay = db.prepare("INSERT INTO paid (sender, recipient, block_hash) VALUES (?, ?, ?)");
+  tx(db, () => { for (let i = 0; i < N; i++) for (let k = 0; k < 16; k++) pay.run(h("ee", 1), h("ab", i * 16 + k), h("b", i)); });
+  db.exec(`UPDATE txs SET effect = 'delayed' WHERE height = ${N - 1}`);
+  const t0 = performance.now();
+  assert.deepEqual(q.newRecipients(db, h("t", N - 1)), [VICTIM]);
+  const ms = performance.now() - t0;
+  assert.ok(ms < 50, `it took ${ms.toFixed(1)} ms`);
+});
+
+test("a block's own rows are found by its hash, without reading the whole index", () => {
+  const db = openDb(":memory:");
+  for (const table of ["txs", "transfers"]) {
+    const [plan] = db.prepare(`EXPLAIN QUERY PLAN SELECT * FROM ${table} WHERE block_hash = ?`).all("x");
+    assert.match(String(plan.detail), new RegExp(`SEARCH ${table} USING INDEX ${table}_block`));
+  }
 });
 
 test("storing a block costs the block, not what its recipients have waiting", async () => {

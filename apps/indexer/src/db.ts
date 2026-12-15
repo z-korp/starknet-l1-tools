@@ -78,6 +78,15 @@ CREATE TABLE IF NOT EXISTS records (
   PRIMARY KEY (address, block_hash)
 ) WITHOUT ROWID;
 
+-- The blocks where a sender first paid a recipient on their branch, at once or by a release: whether it had
+-- already paid them is one lookup here, however many transfers it has made.
+CREATE TABLE IF NOT EXISTS paid (
+  sender TEXT NOT NULL,
+  recipient TEXT NOT NULL,
+  block_hash TEXT NOT NULL REFERENCES blocks(hash),
+  PRIMARY KEY (sender, recipient, block_hash)
+) WITHOUT ROWID;
+
 CREATE TABLE IF NOT EXISTS accounts (
   address TEXT PRIMARY KEY,
   exists_ INTEGER NOT NULL,
@@ -110,6 +119,9 @@ CREATE INDEX IF NOT EXISTS txs_sender_height ON txs(sender, height, position);
 CREATE INDEX IF NOT EXISTS txs_change ON txs(sender, height, position) WHERE action = 'change_definition';
 CREATE INDEX IF NOT EXISTS txs_alert ON txs(sender, alert_expires_at) WHERE alert_expires_at IS NOT NULL;
 CREATE INDEX IF NOT EXISTS transfers_recipient_height ON transfers(recipient, height);
+-- Each new block reads its own rows back: without these, that costs the whole index.
+CREATE INDEX IF NOT EXISTS txs_block ON txs(block_hash);
+CREATE INDEX IF NOT EXISTS transfers_block ON transfers(block_hash);
 `;
 
 export function openDb(path: string): DatabaseSync {
@@ -117,7 +129,7 @@ export function openDb(path: string): DatabaseSync {
   db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
   // The index can always be rebuilt from the node, so an older layout is not migrated.
   const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((t) => t.name);
-  if (tables.includes("txs") && !tables.includes("watched")) {
+  if (tables.includes("txs") && !tables.includes("paid")) {
     db.close();
     throw new Error(`${path} was written by an older version: remove it to index the chain again`);
   }

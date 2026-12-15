@@ -137,13 +137,19 @@ function storeBlock(db: DatabaseSync, block: Block) {
   block.releases?.forEach((r, idx) => insertRelease.run(block.hash, idx, r.hash, r.sender, r.outcome, r.release_time));
   // A delayed transfer gives its recipients a record when it is released, not when it is requested.
   const recipientsOf = db.prepare("SELECT DISTINCT recipient FROM transfers WHERE tx_hash = ?");
-  const paid = new Set(txs.filter((t) => t.effect === "paid").flatMap((t) => t.transfers.map((x) => x.recipient as string)));
-  for (const r of block.releases ?? []) {
-    if (r.outcome === "released") for (const x of recipientsOf.all(r.hash)) paid.add(x.recipient as string);
-  }
   const hasRecord = db.prepare(RECORD);
   const insertRecord = db.prepare("INSERT OR IGNORE INTO records (address, block_hash) VALUES (?, ?)");
-  for (const address of paid) if (!hasRecord.get(address)) insertRecord.run(address, block.hash);
+  const hasPaid = db.prepare("SELECT 1 FROM paid p JOIN blocks b ON b.hash = p.block_hash WHERE p.sender = ? AND p.recipient = ? AND b.canonical = 1");
+  const insertPaid = db.prepare("INSERT OR IGNORE INTO paid (sender, recipient, block_hash) VALUES (?, ?, ?)");
+  const pay = (sender: string, recipient: string) => {
+    if (hasPaid.get(sender, recipient)) return; // then it has a record too
+    insertPaid.run(sender, recipient, block.hash);
+    if (!hasRecord.get(recipient)) insertRecord.run(recipient, block.hash);
+  };
+  for (const t of txs) if (t.effect === "paid") for (const x of t.transfers) pay(t.sender, x.recipient);
+  for (const r of block.releases ?? []) {
+    if (r.outcome === "released") for (const x of recipientsOf.all(r.hash)) pay(r.sender, x.recipient as string);
+  }
   if (block.transactions && priorityTotal !== null) {
     db.prepare("UPDATE blocks SET priority_fees = ? WHERE hash = ?").run(String(priorityTotal), block.hash);
   }
