@@ -1,13 +1,16 @@
 /**
  * The only public entry to the node and the indexer. Behind cloudflared, on the internal network.
  *
- * - POST /v0: JSON-RPC to the node, the six spq_* methods only, a bounded body and batch,
- *   rate limited per client IP, spq_submitTransaction more strictly, and transactions sent from
+ * - POST /v0: JSON-RPC to the node, the six spq_* methods only, a bounded body and batch, calls
+ *   rate limited per client IP and bounded in flight, answers streamed, spq_submitTransaction more strictly, and transactions sent from
  *   the devnet's funded (public-key) accounts capped as a faucet.
  * - GET /api/...: a fixed list of read-only indexer routes, for the wallet's history.
  * Anything else is 404. The node's other ports (P2P, metrics) are never reachable from here.
  */
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
+import type { ReadableStream } from "node:stream/web";
 import { Buckets, clientKey } from "@zkorp/spq-client/ratelimit";
 import { GAS, txGas } from "@zkorp/spq-client";
 import { decode, type TransactionView } from "@zkorp/spq-wallet-core/signer";
@@ -29,7 +32,9 @@ export interface Config {
   /** Largest request body: one ~8 KB transaction is ~16 KB of hex. */
   maxBodyBytes: number;
   maxBatch: number;
-  /** Requests per client per second (sustained) and burst. */
+  /** Requests being answered at once, all clients together; those that read blocks have their own, per client too. */
+  inFlight: { total: number; blocks: number; blocksPerClient: number };
+  /** Calls per client per second (sustained) and burst: each call of a batch counts. */
   rate: { perSec: number; burst: number };
   /** Submissions per client per minute (sustained) and burst. */
   submit: { perMin: number; burst: number };
@@ -71,6 +76,30 @@ export function faucetRefusal(t: TransactionView, nextBasePrice: bigint, cfg: Co
   return null;
 }
 
+/** Counts what is in flight: `enter` gives the function that leaves, or null when full. */
+export class Slots {
+  private used = 0;
+  private by = new Map<string, number>();
+  private max: number;
+  private perClient: number;
+  constructor(max: number, perClient = max) {
+    this.max = max;
+    this.perClient = perClient;
+  }
+  enter(client: string): (() => void) | null {
+    const mine = this.by.get(client) ?? 0;
+    if (this.used >= this.max || mine >= this.perClient) return null;
+    this.used++;
+    this.by.set(client, mine + 1);
+    return () => {
+      this.used--;
+      const left = this.by.get(client)! - 1;
+      if (left) this.by.set(client, left);
+      else this.by.delete(client);
+    };
+  }
+}
+
 const INDEXER_ROUTE = /^\/api\/(status|blocks|reorgs|search|block\/(\d{1,12}|0x[0-9a-f]{64})|tx\/0x[0-9a-f]{64}|account\/0x[0-9a-f]{64})$/;
 const INDEXER_QUERY = new Set(["limit", "before", "q"]);
 
@@ -89,13 +118,15 @@ export function createHandler(
   const general = new Buckets(cfg.rate.burst, cfg.rate.perSec / 1000, now);
   const submits = new Buckets(cfg.submit.burst, cfg.submit.perMin / 60_000, now);
   const faucet = new Buckets(1, cfg.faucet.perHour / 3_600_000, now);
+  const requests = new Slots(cfg.inFlight.total);
+  const blockReads = new Slots(cfg.inFlight.blocks, cfg.inFlight.blocksPerClient);
   const faucetAll = new Buckets(cfg.faucet.globalPerMin, cfg.faucet.globalPerMin / 60_000, now);
 
   return async function handle(req: IncomingMessage, res: ServerResponse) {
     // cloudflared sets CF-Connecting-IP; nothing else can reach this port (internal network only).
     const client = clientKey(String(req.headers["cf-connecting-ip"] ?? req.socket.remoteAddress ?? "?"));
     const url = new URL(req.url ?? "/", "http://gateway");
-    const send = (status: number, body: unknown, extra: Record<string, string> = {}) => {
+    const head = (status: number, extra: Record<string, string> = {}) =>
       res.writeHead(status, {
         "content-type": "application/json",
         "access-control-allow-origin": cfg.allowOrigin,
@@ -104,7 +135,23 @@ export function createHandler(
         "access-control-expose-headers": "retry-after",
         ...extra,
       });
-      res.end(typeof body === "string" ? body : JSON.stringify(body));
+    const send = (status: number, body: unknown, extra: Record<string, string> = {}) => {
+      head(status, extra);
+      res.end(JSON.stringify(body));
+    };
+    /** Passes an internal service's answer on as it comes, never held whole; `ms` bounds the slowest reader too. */
+    const forward = async (url: string, init: RequestInit, ms: number, unavailable: () => void) => {
+      const signal = AbortSignal.timeout(ms);
+      let r: Response;
+      try {
+        r = await fetchImpl(url, { ...init, signal });
+      } catch {
+        return unavailable();
+      }
+      head(r.status);
+      if (!r.body) return void res.end();
+      // Once the answer has started, a failure can only cut it: pipeline closes both sides.
+      await pipeline(Readable.fromWeb(r.body as ReadableStream), res, { signal }).catch(() => {});
     };
     const rpcError = (status: number, code: number, message: string, id: unknown = null, extra: Record<string, string> = {}) =>
       send(status, { jsonrpc: "2.0", id, error: { code, message } }, extra);
@@ -125,11 +172,12 @@ export function createHandler(
     if (req.method === "GET" && INDEXER_ROUTE.test(url.pathname)) {
       for (const k of url.searchParams.keys()) if (!INDEXER_QUERY.has(k)) return send(400, { error: "bad query" });
       if ((url.searchParams.get("q") ?? "").length > 80) return send(400, { error: "bad query" });
+      const leave = (url.pathname.startsWith("/api/block/") ? blockReads : requests).enter(client);
+      if (!leave) return send(503, { error: "busy, try again" }, { "retry-after": "1" });
       try {
-        const r = await fetchImpl(`${cfg.indexerUrl}${url.pathname}${url.search}`, { signal: AbortSignal.timeout(10_000) });
-        return send(r.status, await r.text());
-      } catch {
-        return send(502, { error: "indexer unavailable" });
+        return await forward(`${cfg.indexerUrl}${url.pathname}${url.search}`, {}, 10_000, () => send(502, { error: "indexer unavailable" }));
+      } finally {
+        leave();
       }
     }
     if (url.pathname !== "/v0") return send(404, { error: "not found" });
@@ -152,6 +200,7 @@ export function createHandler(
     }
     const calls = Array.isArray(parsed) ? parsed : [parsed];
     if (calls.length === 0 || calls.length > cfg.maxBatch) return rpcError(400, -32600, `batch must hold 1 to ${cfg.maxBatch} calls`);
+    if (calls.length > 1 && !general.take(client, calls.length - 1)) return rpcError(429, -32005, "rate limited"); // one is already counted
     for (const c of calls) {
       const call = c as Record<string, unknown>;
       if (typeof call !== "object" || call === null || call.jsonrpc !== "2.0") return rpcError(400, -32600, "invalid request");
@@ -160,39 +209,49 @@ export function createHandler(
         return rpcError(400, -32602, "params must be an object", call.id ?? null);
       }
     }
-    const submitted = calls.filter((c) => (c as { method: string }).method === "spq_submitTransaction");
-    if (submitted.length && !submits.take(client, submitted.length)) return rpcError(429, -32005, "too many submissions, slow down");
-    for (const c of submitted) {
-      const tx = (c as { params?: { transaction?: unknown } }).params?.transaction;
-      const sum = typeof tx === "string" ? readTransaction(tx) : null;
-      // Refuse what cannot be read rather than forward it unchecked: the faucet rules must not
-      // depend on the node rejecting every malformed variant.
-      if (!sum) return rpcError(400, -32602, "transaction must be a canonical 0x-hex transaction");
-      if (cfg.fundedAccounts.has(sum.sender)) {
-        let base: bigint;
-        try {
-          base = await basePrice();
-        } catch {
-          return rpcError(502, -32603, "node unavailable");
-        }
-        const why = faucetRefusal(sum, base, cfg.faucet);
-        if (why) return rpcError(403, -32006, `faucet: ${why}`);
-        if (!faucetAll.take("*")) return rpcError(429, -32005, "faucet: busy, try again in a minute", null, retryAfter(faucetAll.waitMs("*")));
-        if (!faucet.take(client)) return rpcError(429, -32005, "faucet: one transaction per client per period", null, retryAfter(faucet.waitMs(client)));
-      }
+    // A block's lists are the only large answers: one per request, and few at once.
+    const blocks = calls.filter((c) => (c as { method: string }).method === "spq_getBlock") as { params?: { bodies?: unknown; releases?: unknown } }[];
+    if (blocks.filter((c) => c.params?.bodies || c.params?.releases).length > 1) {
+      return rpcError(400, -32600, "at most one spq_getBlock with bodies or releases per batch");
     }
+    const leave = (blocks.length ? blockReads : requests).enter(client);
+    if (!leave) return rpcError(503, -32603, "busy, try again", null, { "retry-after": "1" });
     try {
-      const r = await fetchImpl(cfg.nodeUrl, {
+      const submitted = calls.filter((c) => (c as { method: string }).method === "spq_submitTransaction");
+      if (submitted.length && !submits.take(client, submitted.length)) return rpcError(429, -32005, "too many submissions, slow down");
+      for (const c of submitted) {
+        const tx = (c as { params?: { transaction?: unknown } }).params?.transaction;
+        const sum = typeof tx === "string" ? readTransaction(tx) : null;
+        // Refuse what cannot be read rather than forward it unchecked: the faucet rules must not
+        // depend on the node rejecting every malformed variant.
+        if (!sum) return rpcError(400, -32602, "transaction must be a canonical 0x-hex transaction");
+        // As the node would: only a valid payment counts against the faucet's limits.
+        if (!sum.signaturesVerify) return rpcError(400, 2, "INVALID_SIGNATURE", (c as { id?: unknown }).id ?? null);
+        if (cfg.fundedAccounts.has(sum.sender)) {
+          let base: bigint;
+          try {
+            base = await basePrice();
+          } catch {
+            return rpcError(502, -32603, "node unavailable");
+          }
+          const why = faucetRefusal(sum, base, cfg.faucet);
+          if (why) return rpcError(403, -32006, `faucet: ${why}`);
+          // A client past its own limit takes nothing from the shared budget, and a busy faucet nothing from the client's.
+          const wait = faucet.waitMs(client);
+          if (wait) return rpcError(429, -32005, "faucet: one transaction per client per period", null, retryAfter(wait));
+          if (!faucetAll.take("*")) return rpcError(429, -32005, "faucet: busy, try again in a minute", null, retryAfter(faucetAll.waitMs("*")));
+          if (!faucet.take(client)) return rpcError(429, -32005, "faucet: busy, try again in a minute", null, retryAfter(60_000));
+        }
+      }
+      return await forward(cfg.nodeUrl, {
         method: "POST",
         headers: { "content-type": "application/json" },
         // Forward what was checked, not the raw bytes: a duplicate JSON key the node might read
         // differently from the gateway cannot slip past the faucet checks (M8).
         body: JSON.stringify(parsed),
-        signal: AbortSignal.timeout(15_000),
-      });
-      return send(r.status, await r.text());
-    } catch {
-      return rpcError(502, -32603, "node unavailable");
+      }, 15_000, () => rpcError(502, -32603, "node unavailable"));
+    } finally {
+      leave();
     }
   };
 }

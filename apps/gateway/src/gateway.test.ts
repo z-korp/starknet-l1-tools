@@ -21,11 +21,11 @@ const signed = (key: WalletKey, amount: string, price = "10", priority = "1", re
     transfers: Array.from({ length: recipients }, (_, i) => ({ recipient: "0x" + String(11 + i).repeat(32), amount })),
   }).raw;
 
-async function start(over: Partial<Config> = {}) {
+async function start(over: Partial<Config> = {}, answer = async () => new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, result: "ok" }), { status: 200 })) {
   const upstream: Array<{ url: string; body: string }> = [];
   const fetchImpl = (async (url: string, init?: RequestInit) => {
     upstream.push({ url: String(url), body: String(init?.body ?? "") });
-    return new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, result: "ok" }), { status: 200 });
+    return answer();
   }) as typeof fetch;
   let clock = 0;
   const cfg: Config = {
@@ -33,6 +33,7 @@ async function start(over: Partial<Config> = {}) {
     indexerUrl: "http://indexer",
     maxBodyBytes: 32768,
     maxBatch: 10,
+    inFlight: { total: 64, blocks: 6, blocksPerClient: 2 },
     rate: { perSec: 10, burst: 40 },
     submit: { perMin: 6, burst: 3 },
     faucet: { perHour: 6, globalPerMin: 30, maxAmount: 1_000_000_000n, maxPriority: 10n },
@@ -240,5 +241,101 @@ test("regression: a duplicate JSON key reaches the node only as the value the ga
   const sent = g.upstream.at(-1)!.body;
   assert.ok(!sent.includes(hidden.slice(2, 200)), "the unchecked duplicate was forwarded");
   assert.deepEqual(JSON.parse(sent), { jsonrpc: "2.0", id: 1, method: "spq_submitTransaction", params: { transaction: checked } });
+  g.close();
+});
+
+/** Answers that start, then wait for `finish`: what a large block and a slow reader look like from here. */
+function slowAnswers() {
+  const open: ReadableStreamDefaultController<Uint8Array>[] = [];
+  const bytes = (s: string) => new TextEncoder().encode(s);
+  return {
+    answer: async () => new Response(new ReadableStream<Uint8Array>({ start: (c) => { open.push(c); c.enqueue(bytes('{"part":1,')); } }), { status: 200 }),
+    finish: () => { for (const c of open.splice(0)) { c.enqueue(bytes('"rest":2}')); c.close(); } },
+  };
+}
+const readBlock = (id = 1) => call("spq_getBlock", { block_id: 7, bodies: true, releases: true }, id);
+
+test("an answer is passed on as it comes, not held until it is whole", { timeout: 10_000 }, async () => {
+  const slow = slowAnswers();
+  const g = await start({}, slow.answer);
+  const reader = (await g.rpc(readBlock())).body!.getReader(); // the old gateway answers nothing before the end
+  assert.equal(new TextDecoder().decode((await reader.read()).value), '{"part":1,');
+  slow.finish();
+  assert.equal(new TextDecoder().decode((await reader.read()).value), '"rest":2}');
+  g.close();
+});
+
+test("block reads are bounded in flight, per client and in all, and do not hold back the other calls", { timeout: 10_000 }, async () => {
+  const slow = slowAnswers();
+  const g = await start({ inFlight: { total: 64, blocks: 3, blocksPerClient: 2 } }, slow.answer);
+  const held = [await g.rpc(readBlock(), "1.0.0.1"), await g.rpc(readBlock(), "1.0.0.1")];
+  const third = await g.rpc(readBlock(), "1.0.0.1");
+  assert.equal(third.status, 503);
+  assert.equal(third.headers.get("retry-after"), "1");
+  held.push(await g.rpc(readBlock(), "1.0.0.2"));
+  assert.equal((await g.rpc(readBlock(), "1.0.0.3")).status, 503); // full, whoever asks
+  assert.equal((await fetch(`${g.base}/api/block/7`, { headers: { "cf-connecting-ip": "1.0.0.3" } })).status, 503); // the same lists, from the indexer
+  const tip = await g.rpc(call("spq_getTip"), "1.0.0.1");
+  assert.equal(tip.status, 200);
+  slow.finish();
+  await Promise.all([...held, tip].map((r) => r.text()));
+  const after = await g.rpc(readBlock(), "1.0.0.1"); // the places are given back
+  assert.equal(after.status, 200);
+  slow.finish();
+  await after.text();
+  g.close();
+});
+
+test("a reader that leaves gives its place back", { timeout: 10_000 }, async () => {
+  const g = await start({ inFlight: { total: 64, blocks: 1, blocksPerClient: 1 } }, slowAnswers().answer);
+  const gone = new AbortController();
+  const r = await fetch(`${g.base}/v0`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(readBlock()), signal: gone.signal });
+  assert.equal(r.status, 200);
+  gone.abort();
+  let status = 503;
+  while (status === 503) {
+    await new Promise((res) => setTimeout(res, 20));
+    const again = new AbortController();
+    status = (await fetch(`${g.base}/v0`, { method: "POST", headers: { "content-type": "application/json", "cf-connecting-ip": `9.9.${Math.trunc(Math.random() * 250)}.${Math.trunc(Math.random() * 250)}` }, body: JSON.stringify(readBlock()), signal: again.signal })).status;
+    again.abort();
+  }
+  assert.equal(status, 200);
+  g.close();
+});
+
+test("each call of a batch counts against the rate limit, and a batch reads one block's lists at most", async () => {
+  const g = await start();
+  const ten = Array.from({ length: 10 }, (_, i) => call("spq_getTip", undefined, i));
+  for (let i = 0; i < 4; i++) assert.equal((await g.rpc(ten, "8.8.1.1")).status, 200);
+  assert.equal((await g.rpc(ten, "8.8.1.1")).status, 429);
+  assert.equal((await g.rpc([readBlock(1), readBlock(2)], "8.8.1.2")).status, 400);
+  assert.equal((await g.rpc([readBlock(1), call("spq_getBlock", { block_id: 1 }, 2)], "8.8.1.2")).status, 200);
+  g.close();
+});
+
+test("a transaction whose signature does not verify reaches neither the node nor the faucet's budget", async () => {
+  const g = await start({ faucet: { perHour: 6, globalPerMin: 2, maxAmount: 1_000_000_000n, maxPriority: 10n } });
+  const good = signed(faucetKey, "1");
+  const forged = good.slice(0, -2000) + "0".repeat(2000);
+  assert.equal(readTransaction(forged)?.signaturesVerify, false);
+  for (let i = 0; i < 5; i++) {
+    const r = await g.rpc(call("spq_submitTransaction", { transaction: forged }), `8.8.2.${i}`);
+    assert.equal(r.status, 400);
+    assert.equal((await r.json()).error.message, "INVALID_SIGNATURE");
+  }
+  assert.equal(g.upstream.length, 0);
+  assert.equal((await g.rpc(call("spq_submitTransaction", { transaction: good }), "8.8.2.0")).status, 200);
+  g.close();
+});
+
+test("a client past its faucet limit takes nothing from the shared budget, and a busy faucet nothing from a client", async () => {
+  const g = await start({ faucet: { perHour: 6, globalPerMin: 2, maxAmount: 1_000_000_000n, maxPriority: 10n } });
+  const pay = async (ip: string) => (await g.rpc(call("spq_submitTransaction", { transaction: signed(faucetKey, "1") }), ip)).status;
+  assert.equal(await pay("8.8.3.1"), 200);
+  assert.equal(await pay("8.8.3.1"), 429);
+  assert.equal(await pay("8.8.3.2"), 200); // the refused request left the second payment of the minute
+  assert.equal(await pay("8.8.3.3"), 429); // busy
+  g.tick(30_000);
+  assert.equal(await pay("8.8.3.3"), 200); // and may come back as soon as it is not
   g.close();
 });
