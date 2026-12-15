@@ -57,6 +57,10 @@ for c in "$(dirname "$cred")/cert.pem" "$HOME/.cloudflared/cert.pem" $(find "$HO
   [ -e "$c" ] && ko "$c is on this server: the account certificate belongs on the administration machine only"
 done
 
+echo "== mining credential"
+grep -Eq "^SPQ_MINING_AUTH='miner:[0-9a-f]{32}[$][0-9a-f]{64}'$" "$env" && ok "SPQ_MINING_AUTH is a user with a salted hash, in single quotes" \
+  || ko "SPQ_MINING_AUTH must be 'miner:<salt>\$<hash>', single quotes included (deploy/README.md, \"Mining credential\")"
+
 echo "== images"
 policy=$(get SPQ_PULL_POLICY); policy=${policy:-never}
 for var in SPQ_NODE_IMAGE SPQ_INDEXER_IMAGE SPQ_GATEWAY_IMAGE SPQ_EXPLORER_IMAGE SPQ_WALLET_IMAGE; do

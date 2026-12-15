@@ -1,7 +1,7 @@
 # Deploying the public devnet
 
 A public Starknet L1 **devnet** (no value, resettable): two block producers, an API node, the indexer, the RPC
-gateway, the explorer and the wallet on one VPS, published only through a Cloudflare tunnel, and one miner on
+gateway, the explorer and the wallet on one VPS, published only through a Cloudflare tunnel, and their miners on
 another machine, reaching the producers over Tailscale. Nothing is compiled on the VPS: images are built by the
 `Images` workflow (`.github/workflows/images.yml`), pinned by digest, and either pulled from ghcr.io or loaded by
 hand (see "Images"). Read [`THREATS.md`](THREATS.md) before deploying.
@@ -27,7 +27,7 @@ examples below use the defaults, one level under `cdn-zkorp.xyz` so that the zon
                          ▲               ▲
                   miner-relay-0    miner-relay-1   (network miner, published on the VPS's Tailscale IP, :9000/9001 only)
  ─────────────────────────┼───────────────┼───────────────────────────────────────────────────
-                          └─── Tailscale ─┴──── miner host: miner (1 thread, 25 % of a core, outbound only)
+                          └─── Tailscale ─┴──── miner host: miner-0, miner-1 (25 % of a core in all, outbound only)
 ```
 
 ## What is exposed, and what is not
@@ -37,7 +37,7 @@ examples below use the defaults, one level under `cdn-zkorp.xyz` so that the zon
 | Internet (via Cloudflare) | Explorer pages (read only) | `l1.cdn-zkorp.xyz` → `explorer:3000` |
 | Internet (via Cloudflare) | Wallet static files | `l1-wallet.cdn-zkorp.xyz` → `wallet:8080` |
 | Internet (via Cloudflare) | `POST /v0` with the six `spq_*` methods; `GET /api/...` read-only indexer routes; browsers may call it from the wallet's origin only (CORS) | `l1-rpc.cdn-zkorp.xyz` → `gateway:8080` |
-| Tailnet only | The producers' peer port, through two TCP relays | `$TAILSCALE_IP:9000`, `:9001` |
+| Miner's host only, over the tailnet | The producers' mining port (password), through two TCP relays | `$TAILSCALE_IP:9000`, `:9001` |
 | Nobody outside Docker | The node API (`api:9545`), the peer ports, the indexer (`indexer:8787`), any metrics (none enabled) | internal networks, no published port |
 
 No container publishes a port on `0.0.0.0`. cloudflared is the only container with Internet egress, and it
@@ -141,6 +141,22 @@ fails.
 `pull_policy` defaults to `never`, here and in `deploy/miner/compose.yml`. The miner's host loads the node
 image the same way.
 
+## Mining credential
+
+The producers' mining port asks for a password. The server only gets a salted hash of it, the miner's host the
+password itself. On the miner's host, in a directory of your own (mode 700):
+```bash
+umask 077
+password=$(openssl rand -hex 32); salt=$(openssl rand -hex 16)
+hash=$(printf '%s' "$password" | openssl dgst -sha256 -hmac "$salt" -r | cut -d' ' -f1)
+printf 'miner:%s' "$password" > cookie                       # stays on this machine
+printf "SPQ_MINING_AUTH='miner:%s\$%s'\n" "$salt" "$hash"     # this line goes in the server's deploy/.env
+sudo install -D -o 10001 -g 10001 -m 400 cookie /etc/spq-miner/cookie && rm cookie
+```
+Keep the single quotes in `deploy/.env`: without them compose reads what follows `$` as a variable, and every
+miner is refused. To change the password, do this again, then `up -d` on the server and
+`up -d --force-recreate` on the miner's host (a miner reads the file once, when it starts).
+
 ## One-time setup
 
 1. **Images**, as above.
@@ -156,7 +172,7 @@ image the same way.
    git clone https://github.com/z-korp/starknet-l1-tools && cd starknet-l1-tools
    git checkout <reviewed tag>          # deploy a tag that was reviewed, not whatever main holds
    install -d -m 700 ~/.config/spq-devnet
-   cp deploy/.env.example deploy/.env   # then fill in images, hostnames, tunnel id, TAILSCALE_IP
+   cp deploy/.env.example deploy/.env   # then fill in images, hostnames, tunnel id, SPQ_MINING_AUTH, TAILSCALE_IP
    ```
    The administrator places the credentials file (see "Tunnel"):
    `sudo install -o 65532 -g spq -m 440 ~/xfer/tunnel.json /home/spq/.config/spq-devnet/tunnel.json`.
@@ -168,6 +184,7 @@ image the same way.
    - the ingress (exact hostnames, only the three services);
    - the credentials file and cloudflared's uid;
    - that no `cert.pem` is present;
+   - the form of the mining credential's hash;
    - each loaded image;
    - the wallet image is built for these hostnames.
 6. **Host firewall** (root): install `deploy/firewall/vps.sh` as `/usr/local/sbin/spq-firewall.sh`, and
@@ -183,8 +200,8 @@ image the same way.
 7. **Tailscale:** shields-up off on the VPS (`tailscale set --shields-up=false`; the firewall above takes its
    place). The tailnet ACL lets the miner's host, and only it, reach `$TAILSCALE_IP:9000-9001/tcp`. No other
    rule from the VPS's tag towards the miner's host.
-8. **On the miner's host**: copy `deploy/miner/` and fill `deploy/miner/.env` from `.env.example`, with the
-   same chain values, and install `deploy/firewall/miner-host.sh` the same way (with `VPS_TAILSCALE_IP`): the
+8. **On the miner's host**: copy `deploy/miner/`, fill `deploy/miner/.env` from `.env.example`, place the
+   mining credential (see "Mining credential"), and install `deploy/firewall/miner-host.sh` the same way (with `VPS_TAILSCALE_IP`): the
    miner's bridge may then reach the relays and nothing else (not the host, its LAN or the rest of the
    tailnet). Running the miner in a small dedicated VM is simpler still.
 
@@ -202,8 +219,8 @@ Without `--profile miner-host` and `MINER_HOST` set, that file starts nothing: t
 the VPS by mistake.
 
 Check: `https://l1-rpc.cdn-zkorp.xyz/health` answers `{"status":"ok"}`, the explorer shows a growing height, and
-`docker compose ... logs --tail 5 producer-0` shows `new tip` lines. The gateway takes about a minute and a
-half to start at its CPU cap (it derives the 256 faucet addresses).
+`docker compose ... logs --tail 5 producer-0` shows `new tip` lines. The gateway takes about three
+minutes to start at its CPU cap (it derives the 256 faucet addresses).
 
 ## Roll back
 
@@ -225,25 +242,74 @@ docker compose -f deploy/compose.yml --env-file deploy/.env down
 docker volume rm spq-devnet_producer-0 spq-devnet_producer-1 spq-devnet_api spq-devnet_indexer
 docker compose -f deploy/compose.yml --env-file deploy/.env up -d
 ```
-and on the miner's host `docker compose -f deploy/miner/compose.yml --env-file deploy/miner/.env --profile miner-host down -v`, then `up -d`.
-Changing `SPQ_NETWORK`, `SPQ_BLOCK_INTERVAL_SECS` or `SPQ_DIFFICULTY` also needs a reset, on both machines.
+The miners keep no chain data and need nothing: they take up the new chain by themselves. Changing `SPQ_NETWORK`,
+`SPQ_BLOCK_INTERVAL_SECS` or `SPQ_DIFFICULTY` also needs a reset.
+
+## Move to a node with another format: restart from genesis
+
+A node refuses a database written by an older format, and the chain itself changes: another genesis, other
+addresses for the same keys. This is the case from upstream `3de81e7` to `e3c2130` (signed actions, accounts with
+rules, miners outside the node). Nothing carries over: balances and history are gone, a wallet's recovery phrase
+still works but opens an empty account at a new address, and old links in the explorer answer "not found". Say so
+before doing it.
+
+**Before the outage** (the old chain keeps running):
+1. Run the `Images` workflow on the reviewed commit, load or pull the five new images on the server, and the new
+   node image on the miner's host ("Images"). The old images stay: they are the way back.
+2. Make the mining credential ("Mining credential").
+3. Keep the old configuration, on both machines: `cp -p deploy/.env deploy/.env.previous`, and the same for
+   `deploy/images.lock` and `deploy/miner/.env`. Write down the old tag.
+4. Copy the new `deploy/miner/` to the miner's host **beside** the old one, with its `.env`.
+
+**The outage** starts here:
+1. On the miner's host, with the **old** files (the new ones no longer name the old `miner` service):
+   ```bash
+   docker compose -f deploy/miner/compose.yml --env-file deploy/miner/.env --profile miner-host down
+   ```
+2. On the server, with the old files, then the new tag:
+   ```bash
+   docker compose -f deploy/compose.yml --env-file deploy/.env down
+   git fetch --tags && git checkout <reviewed tag>
+   # in deploy/.env: the five new SPQ_*_IMAGE lines, SPQ_MINING_AUTH, and the new deploy/images.lock
+   sh deploy/preflight.sh deploy/.env deploy/images.lock      # must end with 0 failed check(s)
+   docker volume rm spq-devnet_producer-0 spq-devnet_producer-1 spq-devnet_api spq-devnet_indexer
+   docker compose -f deploy/compose.yml --env-file deploy/.env up -d
+   ```
+   Removing the volumes is the point of no return: until then, the old tag, `.env` and images bring the old chain
+   back as it was. To be able to go back later too, copy the four volumes elsewhere first.
+3. On the miner's host, with the new files:
+   ```bash
+   docker compose -f deploy/miner/compose.yml --env-file deploy/miner/.env --profile miner-host up -d
+   ```
+4. Check, in this order: in `docker logs spq-miner-miner-0-1` and `...-miner-1-1`, `proofs accepted` grows and
+   `polls failed` does not (a few failures while the producers start are normal; `HttpStatus(401)` is a wrong
+   password); the explorer's height grows and its blocks come from both producers (`0x…01`, `0x…02`);
+   `/health` answers; the wallet creates an account, gets coins from the faucet and sends some.
+
+The firewall, the tunnel, the relays' ports and the tailnet rules do not change. On a local
+run of these files, the reset took 12 s and the gateway answered 3 minutes later, with blocks from the first
+minute: plan for 10 minutes of outage, 30 if something needs a look.
+Afterwards, on the miner's host, `docker volume rm spq-miner_miner`: the old miner was a node and left its copy
+of the chain.
 
 ## The miner
 
-- **Where:** only on its own host, never on the VPS. It dials the two relays on the VPS's
-  Tailscale address; it listens on nothing reachable, publishes no port, and has no other way in.
-- **Protocol:** the node's own peer protocol over plain TCP (port 9000 of each producer). It has no
-  authentication and no encryption yet upstream: it must never be reachable from the Internet. Tailscale
-  gives it both.
+- **Where:** only on its own host, never on the VPS. Two processes, one per producer: a miner works for a
+  single producer, and a producer nobody mines on makes no block. They call the two relays on the VPS's
+  Tailscale address; they listen on nothing, publish no port, and have no other way in.
+- **Protocol:** Bitcoin's merged-mining calls (`createauxblock`, `submitauxblock`) over plain HTTP, on port 9550 of
+  each producer, behind a password (see "Mining credential"). The password travels unencrypted: the port must
+  never be reachable from the Internet. Tailscale encrypts it. The producers' peer port, which has neither
+  password nor encryption, is no longer reachable from the miner's host at all.
 - **When it is away** (its host restarts): the producers stop making blocks, cleanly. The API, the
   explorer and the wallet keep answering, transactions wait in the pool, and the chain resumes by itself when
   the miner reconnects (tested: 3 minutes without a miner, then the pending transaction was in the first new
   block, 36 s after the restart). There is no catching up to do: with `--fixed-difficulty`, the next blocks
   come at the usual pace.
-- **Pace:** the miner hashes on one thread; `cpus: 0.25` caps it at a quarter of a core. With
-  `--fixed-difficulty`, the block interval is `SPQ_DIFFICULTY / hash rate`. To calibrate on its host, read two
-  of its status lines a minute apart (`docker logs ... | grep hashes=`): `SPQ_DIFFICULTY ≈ hashes per second ×
-  20` for 20 s blocks. Proof of work is random: intervals spread around the mean (often 2 to 60 s).
+- **Pace:** each miner hashes on one thread capped at an eighth of a core, a quarter in all. With
+  `--fixed-difficulty`, the block interval is `SPQ_DIFFICULTY / hash rate`, both miners together. To calibrate on
+  their host, read two status lines of each a minute apart (`docker logs ... | grep hashes`): `SPQ_DIFFICULTY ≈
+  hashes per second of the two × 20` for 20 s blocks. Proof of work is random: intervals spread around the mean (often 2 to 60 s).
 
 ## Resources
 

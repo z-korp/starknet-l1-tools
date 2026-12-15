@@ -1,6 +1,6 @@
 # Public Starknet L1 devnet: two block producers, an API node, the indexer, the RPC gateway,
 # the explorer and the wallet, published only through a Cloudflare tunnel. No miner here: it runs
-# elsewhere (deploy/miner) and reaches the producers over Tailscale through the two relays.
+# elsewhere (deploy/miner) and calls the producers' mining ports over Tailscale, through the two relays.
 # See deploy/README.md. Every value marked :? must be set in deploy/.env (see .env.example).
 
 # Project name: volumes and networks are spq-devnet_<name> (deploy/README.md relies on it).
@@ -36,9 +36,12 @@ x-relay: &relay
   mem_limit: 32m
 
 services:
+  # The producers do no proof of work: miners ask them for it on the mining port (9550), with the
+  # password whose salted hash is SPQ_MINING_AUTH. A producer nobody mines on makes no block.
   producer-0:
     <<: *node
     command: [run, --listen, "0.0.0.0:9000", --producer, "1", --data-dir, /data, --status-secs, "60",
+      --mining-listen, "0.0.0.0:9550", --mining-auth, "${SPQ_MINING_AUTH:?}",
       --network, "${SPQ_NETWORK:?}", --block-interval-secs, "${SPQ_BLOCK_INTERVAL_SECS:?}",
       --difficulty, "${SPQ_DIFFICULTY:?}", --fixed-difficulty]
     volumes: ["producer-0:/data"]
@@ -46,6 +49,7 @@ services:
   producer-1:
     <<: *node
     command: [run, --listen, "0.0.0.0:9000", --producer, "2", --peer, "producer-0:9000", --data-dir, /data,
+      --mining-listen, "0.0.0.0:9550", --mining-auth, "${SPQ_MINING_AUTH:?}",
       --status-secs, "60", --network, "${SPQ_NETWORK:?}", --block-interval-secs, "${SPQ_BLOCK_INTERVAL_SECS:?}",
       --difficulty, "${SPQ_DIFFICULTY:?}", --fixed-difficulty]
     volumes: ["producer-1:/data"]
@@ -63,15 +67,15 @@ services:
       --block-interval-secs, "${SPQ_BLOCK_INTERVAL_SECS:?}", --difficulty, "${SPQ_DIFFICULTY:?}", --fixed-difficulty]
     volumes: ["api:/data"]
 
-  # The miner's way in: a TCP relay per producer, published on the Tailscale address only (never
-  # 0.0.0.0). The miner dials every producer, since candidates are not relayed.
+  # The miners' way in: a TCP relay per producer, to its mining port only (the peer port stays on
+  # p2p), published on the Tailscale address only (never 0.0.0.0).
   miner-relay-0:
     <<: *relay
-    command: ["TCP-LISTEN:9000,fork,reuseaddr,max-children=4", "TCP:producer-0:9000"]
+    command: ["TCP-LISTEN:9000,fork,reuseaddr,max-children=4", "TCP:producer-0:9550"]
     ports: ["${TAILSCALE_IP:?}:9000:9000"]
   miner-relay-1:
     <<: *relay
-    command: ["TCP-LISTEN:9000,fork,reuseaddr,max-children=4", "TCP:producer-1:9000"]
+    command: ["TCP-LISTEN:9000,fork,reuseaddr,max-children=4", "TCP:producer-1:9550"]
     ports: ["${TAILSCALE_IP:?}:9001:9000"]
 
   indexer:
@@ -145,7 +149,7 @@ services:
 # networks have no route out, but the host still has an address on each bridge: that firewall is
 # what keeps the containers away from the host's own services.
 networks:
-  # Producers, the API node and the miner relays: the peer protocol only.
+  # Producers, the API node and the miner relays: the peer protocol and the mining port.
   p2p: { internal: true, driver_opts: { com.docker.network.bridge.name: spq-p2p } }
   # The API node and its readers: indexer, gateway, explorer.
   rpc:

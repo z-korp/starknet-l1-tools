@@ -1,42 +1,50 @@
-# The devnet's only miner, on its own host: one sealing thread, capped, outbound connections only
-# (it dials the producers' relays on the VPS's Tailscale address; it listens on nothing reachable).
-# The chain values must be the producers' own (deploy/.env).
+# The devnet's only miners, on their own host: one per producer, one hashing thread each, capped,
+# outbound connections only (they call the producers' mining ports through the relays on the VPS's
+# Tailscale address; they listen on nothing). They are no nodes: no chain parameter, no data.
 
 name: spq-miner
 
+x-miner: &miner
+  # Never on the VPS: `docker compose up` does nothing without --profile miner-host, and the
+  # MINER_HOST guard must be set (deploy/miner/.env on the miner's host only).
+  profiles: [miner-host]
+  labels: { spq.miner-host: "${MINER_HOST:?set MINER_HOST in deploy/miner/.env, on the miner's host only}" }
+  networks: [miner]
+  image: ${SPQ_NODE_IMAGE:?ghcr.io/z-korp/spq-node@sha256:...}
+  # Loaded by hand (deploy/README.md, "Images"); never looked up on a registry unless set otherwise.
+  pull_policy: ${SPQ_PULL_POLICY:-never}
+  entrypoint: ["/usr/local/bin/spq-devnet"]
+  user: "10001:10001"
+  restart: unless-stopped
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  tmpfs: ["/tmp:size=16m"]
+  pids_limit: 64
+  # An eighth of a core each, a quarter in all, whatever the host load.
+  cpus: 0.125
+  mem_limit: 128m
+  secrets: [mining_cookie]
+  logging:
+    driver: json-file
+    options: { max-size: "10m", max-file: "3" }
+
 services:
-  miner:
-    # Never on the VPS: `docker compose up` does nothing without --profile miner-host, and the
-    # MINER_HOST guard must be set (deploy/miner/.env on the miner's host only).
-    profiles: [miner-host]
-    labels: { spq.miner-host: "${MINER_HOST:?set MINER_HOST in deploy/miner/.env, on the miner's host only}" }
-    networks: [miner]
-    image: ${SPQ_NODE_IMAGE:?ghcr.io/z-korp/spq-node@sha256:...}
-    # Loaded by hand (deploy/README.md, "Images"); never looked up on a registry unless set otherwise.
-    pull_policy: ${SPQ_PULL_POLICY:-never}
-    entrypoint: ["/usr/local/bin/spq-devnet"]
-    command: [miner, --peer, "${VPS_TAILSCALE_IP:?}:9000", --peer, "${VPS_TAILSCALE_IP:?}:9001",
-      --data-dir, /data, --status-secs, "60", --network, "${SPQ_NETWORK:?}",
-      --block-interval-secs, "${SPQ_BLOCK_INTERVAL_SECS:?}", --difficulty, "${SPQ_DIFFICULTY:?}", --fixed-difficulty]
-    user: "10001:10001"
-    restart: unless-stopped
-    read_only: true
-    cap_drop: [ALL]
-    security_opt: ["no-new-privileges:true"]
-    tmpfs: ["/tmp:size=16m"]
-    pids_limit: 64
-    # The miner hashes on one thread; this caps it at a quarter of a core whatever the host load.
-    cpus: 0.25
-    mem_limit: 256m
-    volumes: ["miner:/data"]
-    logging:
-      driver: json-file
-      options: { max-size: "10m", max-file: "3" }
+  # A miner works for one producer, and each is paid to that producer's reward address (its number).
+  miner-0:
+    <<: *miner
+    command: [miner, --mining-rpc, "http://${VPS_TAILSCALE_IP:?}:9000/", --mining-cookie-file, /run/secrets/mining_cookie,
+      --reward-address, "0000000000000000000000000000000000000000000000000000000000000001", --threads, "1", --status-secs, "60"]
+  miner-1:
+    <<: *miner
+    command: [miner, --mining-rpc, "http://${VPS_TAILSCALE_IP:?}:9001/", --mining-cookie-file, /run/secrets/mining_cookie,
+      --reward-address, "0000000000000000000000000000000000000000000000000000000000000002", --threads, "1", --status-secs, "60"]
 
 # A fixed bridge name: the miner host's firewall (deploy/firewall/miner-host.sh) lets this bridge
 # reach the producers' relays only, not the host, its LAN or the rest of the tailnet.
 networks:
   miner: { driver_opts: { com.docker.network.bridge.name: spq-miner } }
 
-volumes:
-  miner:
+secrets:
+  mining_cookie:
+    file: ${SPQ_MINING_COOKIE_FILE:?path to the file holding miner:<password>}

@@ -15,7 +15,7 @@ is outside this repository.
 | Flood reads or submissions | Per-client token buckets: 10 requests/s (burst 40), 6 submissions/min (burst 3). A client is its IPv4 address, or its whole IPv6 /64 (one subscriber usually holds a /64). Bucket memory is bounded. Cloudflare's rate limiting sits in front. |
 | Make the node verify signatures until it starves | Submissions are rate limited per client before reaching the node; the API node is capped at 0.15 CPU and is not a producer, so a saturated API does not stop block production. |
 | Spoof its IP to escape the limits | The gateway trusts `CF-Connecting-IP`, which Cloudflare overwrites. Only cloudflared, the explorer and the wallet share a network with the gateway. |
-| Drain the faucet (the devnet's funded accounts, whose keys are public by design), including through fees | A transaction from a funded account must have one transfer, no definition change, a price of at most twice the next base price, a priority of at most `FAUCET_MAX_PRIORITY`, and amount + worst-case gas × price within `SPQ_FAUCET_MAX_AMOUNT`; one per client per 10 minutes, and 30 per minute for all clients together (an attacker with many IPv6 /64s, a whole /48, still shares that). A submission the gateway cannot read is refused, never forwarded unchecked. A transaction priced to turn the whole balance into fees is refused before it reaches the node (regression test in `apps/gateway`). |
+| Drain the faucet (the devnet's funded accounts, whose keys are public by design), including through fees | The gateway decodes each submission with the node's own code (the vendored signer), signature checked. A transaction from a funded account must be a single transfer signed by its owner key, never a change of the account's rules (which would lock the faucet) nor a watchtower alert (which would delay other people's transfers), with a price of at most twice the next base price, a priority of at most `FAUCET_MAX_PRIORITY`, and amount + worst-case gas × price within `SPQ_FAUCET_MAX_AMOUNT`; one per client per 10 minutes, and 30 per minute for all clients together (an attacker with many IPv6 /64s, a whole /48, still shares that). A submission the gateway cannot read is refused, never forwarded unchecked. A transaction priced to turn the whole balance into fees is refused before it reaches the node (regression test in `apps/gateway`). |
 | Read data it should not | A devnet node holds only public chain data. The indexer's routes are read-only, `GET` only, identifiers validated, SQL parameterized, pages of at most 100 rows. |
 | Make one account's history cost the indexer its whole history | An account's page walks the `(sender, height)` and `(recipient, height)` indexes down from the cursor and stops after the page: the cost is the page's, whatever the account holds (regression test: 20,000 transactions of 16 transfers to one address). |
 
@@ -51,11 +51,13 @@ is outside this repository.
 
 | An attacker tries to | What stops it |
 |---|---|
-| Connect to a producer's peer port from anywhere but the tailnet | The relays are published on the VPS's Tailscale address only, and the host firewall drops any packet aimed at them that did not come in on `tailscale0` (Docker's DNAT matches the destination, not the interface). |
-| Out-mine our miner and rewrite the chain (our difficulty is tiny) | Only the tailnet can reach the relays, and the tailnet ACL must allow them from the miner's host only. |
+| Connect to a producer's peer port | Nothing outside the `p2p` network reaches it: the relays lead to the mining port only. |
+| Connect to a producer's mining port from anywhere but the tailnet | The relays are published on the VPS's Tailscale address only, and the host firewall drops any packet aimed at them that did not come in on `tailscale0` (Docker's DNAT matches the destination, not the interface). |
+| Out-mine our miners and rewrite the chain (our difficulty is tiny) | Blocks come in through the mining port or the peer port only. The mining port asks for a password, of which the server holds a salted hash (256 random bits: reading the hash gives nothing), and only the miner's host reaches it (tailnet ACL and host firewall). The producers build the blocks themselves: a stolen password lets its holder mine, with more hash power than ours, and choose who is paid, not write transactions. |
+| Read the mining password | It is in one file on the miner's host, mode 400, owned by the container's uid, mounted as a compose secret; not in an environment variable, a command line or Git. It crosses the network in clear HTTP, inside Tailscale's encryption. |
 | Reach the VPS's services, or the relays, from another tailnet device | Shields-up is off (it would refuse the miner too). In its place, the host firewall accepts from `tailscale0` only replies, ICMP, and new connections from `MINER_TAILSCALE_IP` to the relays' ports, and nothing new over the tailnet's IPv6. The rule is in `mangle` PREROUTING because the relays' ports are DNATed and forwarded, out of INPUT's reach. The service refuses to start without the miner's address, and a timer puts the rules back every minute (tested with a simulated tailnet peer). |
 | Use a compromised relay to go anywhere | The firewall lets the relays' bridge (`spq-miner`) open no connection at all. |
-| Reach the miner's host, its LAN or the tailnet from the miner | On the miner's host, `deploy/firewall/miner-host.sh` lets the miner's bridge reach the relays' address and ports and nothing else: not the host, not its LAN, not the rest of the tailnet, not the Internet (tested). The miner publishes no port and runs non-root, read only, no capabilities, 0.25 CPU. |
+| Reach the miner's host, its LAN or the tailnet from the miner | On the miner's host, `deploy/firewall/miner-host.sh` lets the miner's bridge reach the relays' address and ports and nothing else: not the host, not its LAN, not the rest of the tailnet, not the Internet (tested). The miners publish no port and run non-root, read only, no capabilities, 0.25 CPU in all. |
 | Start a miner on the VPS by mistake | `deploy/miner/compose.yml` starts nothing without `--profile miner-host` and `MINER_HOST` set; `deploy/compose.yml` runs no `miner` command. |
 
 ## Supply chain and repository
@@ -90,8 +92,8 @@ is outside this repository.
    service is stopped, the tailnet reaches the host's services.
 2. **Whoever controls the stack's account controls Docker**, which is root on the host. The account must be
    dedicated to the stack and hold nothing else.
-3. **Peer protocol.** No authentication or encryption upstream: the tailnet ACL is the only control on who may
-   speak it to the producers.
+3. **Peer protocol.** No authentication or encryption upstream: only the containers of the `p2p` network speak it.
+   One of them taken over (a node, or a relay) could feed blocks to the producers.
 4. **The node is unaudited** (upstream says so): a crafted transaction or block could crash or stall a node.
    Containers restart, and nothing outside the devnet depends on it.
 5. **Repository administrators can bypass branch protection.** Keep that group small and human.
