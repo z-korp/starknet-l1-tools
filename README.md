@@ -4,7 +4,7 @@ A block explorer, an indexer, a typed TypeScript client and a devnet web wallet 
 [Starknet L1](https://github.com/starkware-libs/starknet-l1), StarkWare's post-quantum base layer.
 
 **Status: devnet only, not audited.** Built and tested against local devnets of `starkware-libs/starknet-l1` at
-commit [`3de81e7`](https://github.com/starkware-libs/starknet-l1/commit/3de81e7); the node's API and formats
+commit [`e3c2130`](https://github.com/starkware-libs/starknet-l1/commit/e3c2130) (`tx_format: "action"`); the node's API and formats
 change upstream, and we follow them by hand. The wallet holds devnet keys only: do not use it with anything of
 value.
 
@@ -42,14 +42,14 @@ npm install
 
    ```bash
    git clone https://github.com/starkware-libs/starknet-l1 ../starknet-l1
-   git -C ../starknet-l1 checkout 3de81e7
+   git -C ../starknet-l1 checkout e3c2130
    docker build -f devnet/Dockerfile -t spq-devnet-local ../starknet-l1
-   docker run -d --name spq-devnet -p 9545:9545 -e WALLET_ACCOUNTS=244 spq-devnet-local 3
+   docker run -d --name spq-devnet -p 9545:9545 -e WALLET_ACCOUNTS=234 spq-devnet-local 3
    curl -s -H 'Content-Type: application/json' http://127.0.0.1:9545/v0 -d '{"jsonrpc":"2.0","id":1,"method":"spq_getTip"}'
    ```
 
    `-e` passes `scripts/devnet.sh`'s variables (`MINERS`, `BLOCK_INTERVAL_SECS`, `DIFFICULTY`,
-   `WALLET_ACCOUNTS`…). `WALLET_ACCOUNTS=244` keeps the devnet's own load off the last funded accounts, which the
+   `WALLET_ACCOUNTS`…). `WALLET_ACCOUNTS=234` keeps the devnet's own load off the last funded accounts, which the
    wallet's faucet uses. With Rust installed, `API_PORT=9545 scripts/devnet.sh 3` in the upstream repository does
    the same.
 
@@ -86,7 +86,8 @@ npm install
    ```
 
    `NEXT_PUBLIC_SPQ_RPC_URL`, `NEXT_PUBLIC_INDEXER_URL`, `NEXT_PUBLIC_EXPLORER_URL` (local defaults) and
-   `NEXT_PUBLIC_FAUCET_INDEX` (default: the last funded account; the faucet pays from it or one of the 7 below it, the first with nothing in the pool). `npm run build -w apps/wallet` writes a static
+   `NEXT_PUBLIC_FAUCET_INDEX` (where the faucet's list starts, default: the last funded account; it pays from the first with nothing in the pool among the 8
+   highest at or below it that have neither a transfer delay, as every odd index has, nor a watchtower's role). `npm run build -w apps/wallet` writes a static
    site to `apps/wallet/out/`, to serve at the root of a domain.
 
 5. **Stop**: `docker rm -f spq-devnet`, then Ctrl-C the indexer, the explorer and the wallet.
@@ -99,7 +100,7 @@ blocks) and last long enough for the indexer (`POLL_MS=200`) to see them:
 
 ```bash
 docker run -d --name spq-devnet --cap-add NET_ADMIN -p 9545:9545 \
-  -e MINERS=3 -e BLOCK_INTERVAL_SECS=3 -e DIFFICULTY=8000000 -e WALLET_ACCOUNTS=244 spq-devnet-local 3
+  -e MINERS=3 -e BLOCK_INTERVAL_SECS=3 -e DIFFICULTY=8000000 -e WALLET_ACCOUNTS=234 spq-devnet-local 3
 docker exec -u 0 spq-devnet sh -c 'apt-get -qq update && apt-get -qq install -y iproute2 && tc qdisc add dev lo root netem delay 400ms'
 ```
 
@@ -109,7 +110,10 @@ docker exec -u 0 spq-devnet sh -c 'apt-get -qq update && apt-get -qq install -y 
   node's gas schedule and shown only when they add up exactly to the block's gas; otherwise "n/a".
 - Reorgs seen by the indexer, orphaned blocks and transactions, competing blocks at one height.
 - Not exposed by the node API, so shown as such: the Bitcoin AuxPoW seal, work, the proven height, signatures.
-- Delayed transfers, watchtower alerts and account rules: a place on the account page, not run by the node yet.
+- Delayed transfers: waiting, released or dropped, the release time, and whether a watchtower's alert moved it.
+- On an account's page, its rules (delays, watchtowers, guardian, a pending change) and the alerts that hold it.
+- Not exposed by the node API either: the list of transfers an account has waiting, what a past
+  config change changed, the level of a past alert.
 
 ## More screenshots
 
@@ -124,6 +128,7 @@ docker exec -u 0 spq-devnet sh -c 'apt-get -qq update && apt-get -qq install -y 
 ```bash
 npm test          # client, indexer (reorgs included), wallet core (vault, derivation, signer), explorer formatting
 npm run typecheck
+npm run e2e       # against a running devnet (step 1): faucet, transfer, explorer pages; build the explorer first
 ```
 
 ## License
