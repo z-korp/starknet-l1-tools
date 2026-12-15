@@ -2,13 +2,16 @@
  * The upstream demo-wallet signer (`ledger_core` in WebAssembly), vendored in ../signer and
  * pinned: see ../signer/SOURCE.md. Signing takes 250 to 450 ms: call it from a Web Worker in a page.
  */
-import init, { initSync, WalletKey, previewTransfer, seedLength, decodeTransaction } from "../signer/demo_wallet_signer.js";
+import type { NetworkInfo } from "@zkorp/spq-client";
+import init, { initSync, WalletKey, seedLength, decodeTransaction } from "../signer/demo_wallet_signer.js";
 
-export { WalletKey, previewTransfer, seedLength, decodeTransaction };
+export { WalletKey, seedLength };
 /** Loads the module from a URL or a response (browser) or from its bytes (`initSync`, Node). */
 export { init as initSigner, initSync as initSignerSync };
 
 export interface TransferRequest {
+  /** `spq_getNetwork.network_id`: part of what is signed. */
+  network: number;
   nonce: number;
   price: string;
   priority: string;
@@ -20,11 +23,13 @@ export interface SignedTransfer {
   raw: string;
   bodyBytes: number;
   transactionBytes: number;
-  signingMs: number;
 }
 
 export interface TransferPreview {
+  waits: boolean;
   bodyBytes: number;
+  /** What declaring the account adds, in its first transaction only. */
+  declarationGas: number | null;
   gas: number;
   totalAmount: string;
   maxFee: string;
@@ -34,10 +39,43 @@ export interface TransferPreview {
   balanceAfter: string | null;
 }
 
-export function signTransfer(key: WalletKey, request: TransferRequest): SignedTransfer {
-  return JSON.parse(key.signTransfer(JSON.stringify(request)));
+/** What the gateway and the tests read of a decoded transaction (the signer's `TransactionView`). */
+export interface TransactionView {
+  hash: string;
+  sender: string;
+  nonce: number;
+  price: string;
+  priority: string;
+  signerSet: "owner" | "both" | "guardian";
+  action: "transfers" | "change_definition" | "alert";
+  transfers: { recipient: string; amount: string }[];
+  declaration: { address: string; declarationBytes: number } | null;
+  signaturesVerify: boolean;
 }
 
-export function preview(sender: string, request: TransferRequest, createdRecords: number, basePrice: string, balance: string): TransferPreview {
-  return JSON.parse(previewTransfer(sender, JSON.stringify(request), createdRecords, basePrice, balance));
+/** The key of funded account `index` of a devnet. Its public seed makes it a faucet, not a secret. */
+export function fundedKey(net: NetworkInfo, index: number): WalletKey {
+  const d = net.delay_params;
+  return WalletKey.funded(
+    BigInt(net.network_id), index, net.scheme,
+    BigInt(net.block_interval_secs), BigInt(d.min_transfer_delay_seconds), BigInt(d.max_transfer_delay_seconds),
+  );
+}
+
+// The accounts signed for here have no guardian: the owner signs alone.
+const action = ({ transfers, ...request }: TransferRequest) =>
+  JSON.stringify({ ...request, signerSet: "owner", action: { kind: "transfers", transfers } });
+
+export function signTransfer(key: WalletKey, request: TransferRequest): SignedTransfer {
+  return JSON.parse(key.signAction(action(request)));
+}
+
+/** The cost of `request` for an account that never changed its config; `newRecipients` have no record yet. */
+export function preview(key: WalletKey, request: TransferRequest, newRecipients: string[], basePrice: string, balance: string): TransferPreview {
+  return JSON.parse(key.previewAction(action(request), JSON.stringify({ newRecipients, basePrice, balance })));
+}
+
+/** The transaction `raw` encodes; throws on anything but a canonical encoding. */
+export function decode(raw: string): TransactionView {
+  return JSON.parse(decodeTransaction(raw));
 }

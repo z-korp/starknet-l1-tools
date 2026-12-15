@@ -52,7 +52,7 @@ export default async function BlockPage({ params }: { params: Promise<{ id: stri
                   <td><TxLink hash={t.hash} /></td>
                   <td><AddrLink address={t.sender} /></td>
                   <td className="num">{t.nonce}</td>
-                  <td className="num">{t.transfer_count}</td>
+                  <td className="num">{t.action === "transfers" ? t.transfer_count : t.action === "alert" ? "alert" : "config"}</td>
                   <td className="num">{amount(t.total_amount)}</td>
                   <td className="num">{t.gas === null ? "n/a" : amount(String(t.gas))}</td>
                   <td className="num"><Fee value={t.fee_burned} /></td>

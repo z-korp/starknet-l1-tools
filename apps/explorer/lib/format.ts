@@ -17,6 +17,13 @@ export function ago(ts: number, now = Math.floor(Date.now() / 1000)): string {
   return `${Math.floor(d / 86400)} d ago`;
 }
 
+/** A delay in its largest whole unit: "3 min", "2 d"; "none" for 0. */
+export function duration(secs: number): string {
+  if (secs === 0) return "none";
+  const [n, unit] = ([[86400, "d"], [3600, "h"], [60, "min"], [1, "s"]] as const).find(([n]) => secs % n === 0)!;
+  return `${secs / n} ${unit}`;
+}
+
 export function utc(ts: number): string {
   return new Date(ts * 1000).toISOString().replace("T", " ").replace(".000Z", " UTC");
 }

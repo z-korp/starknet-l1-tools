@@ -2,35 +2,65 @@
 /* eslint-disable */
 
 /**
- * A devnet account's signing key, held in the browser's memory. This type gives JavaScript the
- * address and the public key and not the signing key, but JavaScript made the key from a seed
- * it holds (or from a funded account's public seed), so the key is no secret from the page.
- * The signer worker keeps every key it loads until the worker ends, so it never calls
- * `free()`; a caller that drops a key early frees it with `free()`.
+ * A devnet account's signing key with the account it signs for, held in the browser's memory.
+ * This type gives JavaScript the address and the public key and not the signing key, but
+ * JavaScript made the key from a seed it holds (or from a funded account's public seed), so
+ * the key is no secret from the page. The signer worker keeps every key it loads until the
+ * worker ends, so it never calls `free()`; a caller that drops a key early frees it with
+ * `free()`.
  */
 export class WalletKey {
     private constructor();
     free(): void;
     [Symbol.dispose](): void;
     /**
-     * The key that `seed_hex` (`0x` and the scheme's seed length in hex, drawn at random by the
-     * browser) gives under the scheme named `scheme_name`: an account made in the wallet.
+     * The action `request_json` asks for, signed by this key as the owner of its own account
+     * and by `guardian`'s as its guardian: what the signer set `both` carries. A request of
+     * another set is signed as [`Self::sign_action`] signs it, without `guardian`.
+     */
+    coSignAction(request_json: string, guardian: WalletKey): string;
+    /**
+     * The account of the key that `seed_hex` (`0x` and the scheme's seed length in hex, drawn
+     * at random by the browser) gives under the scheme named `scheme_name`: an account made
+     * in the wallet, a single-key account under the wallet's fixed salt.
      */
     static fromSeed(scheme_name: string, seed_hex: string): WalletKey;
     /**
-     * The key of funded account `index` of the devnet with network id `network`, under the
-     * signature scheme its standard names `scheme_name` (for example `SLH-BLAKE2s-128s`).
+     * Funded account `index` of the devnet with network id `network`, under the signature
+     * scheme its standard names `scheme_name` (for example `SLH-BLAKE2s-128s`), whose blocks
+     * come every `block_interval_secs` seconds and whose transfer delays run from
+     * `min_transfer_delay_secs` to `max_transfer_delay_secs`: its key, and the declaration
+     * whose address the devnet's genesis state funds. One of odd index names funded account 0
+     * as its guardian.
+     *
+     * # Errors
+     *
+     * An unknown scheme, a shortest transfer delay above the longest, or a longest above
+     * 365 days, which no network allows.
      */
-    static funded(network: bigint, index: number, scheme_name: string): WalletKey;
+    static funded(network: bigint, index: number, scheme_name: string, block_interval_secs: bigint, min_transfer_delay_secs: bigint, max_transfer_delay_secs: bigint): WalletKey;
     /**
-     * The transfer `request_json` (a `TransferRequest`) asks for, from this key's account,
-     * signed: a `SignedTransfer` as JSON.
+     * The cost of the action `request_json` (an `ActionRequest`) asks for, in the state
+     * `context_json` (a `PreviewContext`) describes: an `ActionPreview` as JSON. Amounts are
+     * decimal strings.
      */
-    signTransfer(request_json: string): string;
+    previewAction(request_json: string, context_json: string): string;
     /**
-     * The account's address, `0x` and 64 hex digits.
+     * The action `request_json` (an `ActionRequest`) asks for, signed by this key alone: a
+     * `SignedAction` as JSON. The key signs as the owner of its own account for the signer
+     * set `owner`, and as the guardian of the request's `sender` for `guardian`, a recovery.
+     * The set `both` needs the guardian's key too ([`Self::co_sign_action`]).
+     */
+    signAction(request_json: string): string;
+    /**
+     * The account's address, `0x` and 64 hex digits: the address of its declaration, not of
+     * its key.
      */
     readonly address: string;
+    /**
+     * The account's guardian, `0x` hex, which co-signs its transfers; `undefined` for none.
+     */
+    readonly guardian: string | undefined;
     /**
      * The public key, `0x` hex.
      */
@@ -53,13 +83,6 @@ export function blockGasLimit(): bigint;
 export function decodeTransaction(raw_hex: string): string;
 
 /**
- * The cost of the transfer `request_json` asks for from `sender`, an account holding
- * `balance`, where `num_created_records` recipients have no record, in a block at
- * `base_price`: a `TransferPreview` as JSON. Amounts are decimal strings.
- */
-export function previewTransfer(sender: string, request_json: string, num_created_records: number, base_price: string, balance: string): string;
-
-/**
  * How many bytes a seed of the scheme named `scheme_name` has: what the browser draws for a
  * new account.
  */
@@ -72,14 +95,16 @@ export interface InitOutput {
     readonly __wbg_walletkey_free: (a: number, b: number) => void;
     readonly blockGasLimit: () => bigint;
     readonly decodeTransaction: (a: number, b: number) => [number, number, number, number];
-    readonly previewTransfer: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number, number, number];
     readonly seedLength: (a: number, b: number) => [number, number, number];
     readonly walletkey_address: (a: number) => [number, number];
+    readonly walletkey_coSignAction: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly walletkey_fromSeed: (a: number, b: number, c: number, d: number) => [number, number, number];
-    readonly walletkey_funded: (a: bigint, b: number, c: number, d: number) => [number, number, number];
+    readonly walletkey_funded: (a: bigint, b: number, c: number, d: number, e: bigint, f: bigint, g: bigint) => [number, number, number];
+    readonly walletkey_guardian: (a: number) => [number, number];
+    readonly walletkey_previewAction: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly walletkey_publicKey: (a: number) => [number, number];
     readonly walletkey_scheme: (a: number) => [number, number];
-    readonly walletkey_signTransfer: (a: number, b: number, c: number) => [number, number, number, number];
+    readonly walletkey_signAction: (a: number, b: number, c: number) => [number, number, number, number];
     readonly __wbindgen_externrefs: WebAssembly.Table;
     readonly __wbindgen_malloc: (a: number, b: number) => number;
     readonly __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;

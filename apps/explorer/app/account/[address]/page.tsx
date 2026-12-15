@@ -1,9 +1,50 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { isHash, type Hex } from "@zkorp/spq-client";
+import { isHash, type Account, type Definition, type Hex } from "@zkorp/spq-client";
 import { indexer, maybe, node } from "@/lib/data";
-import { amount, ago } from "@/lib/format";
-import { AddrLink, Fee, TxLink } from "../../ui";
+import { amount, ago, duration, utc } from "@/lib/format";
+import { AddrLink, DelayedPill, Fee, TxLink } from "../../ui";
+
+function Config({ config }: { config: Account["config"] }) {
+  if (!config) return <p className="note">None yet: an account declares its config in its first transaction.</p>;
+  const c: Definition = config.in_force;
+  const p = config.pending_change;
+  return (
+    <dl className="kv">
+      <dt>Keys</dt><dd>{c.threshold} of {c.key_hashes.length}</dd>
+      <dt>Transfer delay</dt><dd>{duration(c.transfer_delay_seconds)}</dd>
+      <dt>Owner&apos;s change delay</dt><dd>{duration(c.owner_delay_seconds)}</dd>
+      <dt>Recovery delay</dt><dd>{c.recovery_delay_seconds === null ? "recovery off" : duration(c.recovery_delay_seconds)}</dd>
+      <dt>Guardian</dt><dd>{c.guardian ? <AddrLink address={c.guardian} /> : "none"}</dd>
+      <dt>Watchtowers</dt><dd>{c.watchtowers.length ? c.watchtowers.map((w) => <div key={w}><AddrLink address={w} /></div>) : "none"}</dd>
+      {p && !p.due && (
+        <>
+          <dt>Pending change</dt>
+          <dd>
+            {Object.keys(p.change).map((k) => k.replace(/_seconds$/, "").replaceAll("_", " ")).join(", ") || "nothing but the cancel count"}, signed by {p.signer_set}, in force from {utc(Math.max(p.own_due_time, p.held_until ?? 0))}
+            {p.held_until !== null && <> <span className="pill warn">held by an alert</span></>} · transfers refused until then
+          </dd>
+        </>
+      )}
+    </dl>
+  );
+}
+
+/** The account's own alert (only a watchtower raises one), and those of the watchtowers it names. */
+function Alerts({ own, watchtowers, now }: { own: Account["alert"]; watchtowers: Account[]; now: number }) {
+  const active = [
+    ...(own ? [{ who: "This account", alert: own }] : []),
+    ...watchtowers.flatMap((w) => (w.alert ? [{ who: <AddrLink address={w.address} />, alert: w.alert }] : [])),
+  ].filter((a) => now < a.alert.expires_at);
+  if (!active.length) return <p className="note">No active alert{watchtowers.length ? " from this account's watchtowers" : ""}.</p>;
+  return (
+    <>
+      {active.map((a, i) => (
+        <p key={i}>{a.who} <span className="pill bad">alert level {a.alert.level}</span> since {utc(a.alert.raised_at)}, until {utc(a.alert.expires_at)}</p>
+      ))}
+    </>
+  );
+}
 
 export default async function AccountPage({
   params,
@@ -19,6 +60,11 @@ export default async function AccountPage({
   const [live, idx] = await Promise.all([
     maybe(node.account(address as Hex)),
     indexer<any>(`account/${address}?limit=50${before ? `&before=${before}` : ""}`),
+  ]);
+  // An alert is its watchtower's own record: the accounts that name it wait on it.
+  const [tip, watchtowers] = await Promise.all([
+    live && maybe(node.tip()),
+    live?.config ? maybe(Promise.all(live.config.in_force.watchtowers.map((w) => node.account(w)))) : [],
   ]);
   const history: any[] = idx?.history ?? [];
   const last = history.at(-1);
@@ -45,12 +91,12 @@ export default async function AccountPage({
       </section>
       <div className="grid2">
         <section className="card">
-          <h2>Delayed transfers</h2>
-          <p className="note">Not run by the node yet: transfers execute at once. This account&apos;s queue will show here.</p>
+          <h2>Account config</h2>
+          {live ? <Config config={live.config} /> : <p className="note">Node unreachable.</p>}
         </section>
         <section className="card">
-          <h2>Watchtower alerts &amp; account rules</h2>
-          <p className="note">Not run by the node yet: no delays, guardian or watchtower apply. Alerts and the account&apos;s config will show here.</p>
+          <h2>Watchtower alerts</h2>
+          {live && tip && watchtowers ? <Alerts own={live.alert} watchtowers={watchtowers} now={tip.timestamp} /> : <p className="note">Node unreachable.</p>}
         </section>
       </div>
       <section className="card">
@@ -68,9 +114,12 @@ export default async function AccountPage({
                   <td><Link href={`/block/${h.height}`}>{h.height}</Link></td>
                   <td>{ago(h.timestamp)}</td>
                   <td><TxLink hash={h.hash} /></td>
-                  <td>{h.direction === "sent" ? <span className="pill warn">out</span> : <span className="pill ok">in</span>}</td>
-                  <td>{h.direction === "sent" ? `${h.transfer_count} recipient(s)` : <AddrLink address={h.counterparty} />}</td>
-                  <td className="num">{h.direction === "sent" ? "−" : "+"}{amount(h.amount)}</td>
+                  <td>
+                    {h.direction === "sent" ? <span className="pill warn">out</span> : <span className="pill ok">in</span>}
+                    {h.delayed && <> <DelayedPill state={h.delayed} /></>}
+                  </td>
+                  <td>{h.action === "alert" ? "alert" : h.action === "change_definition" ? "config change" : h.direction === "sent" ? `${h.transfer_count} recipient(s)` : <AddrLink address={h.counterparty} />}</td>
+                  <td className="num">{h.amount !== "0" && (h.direction === "sent" ? "−" : "+")}{amount(h.amount)}</td>
                   <td className="num">{h.direction === "sent" ? <Fee value={h.fee_burned === null ? null : String(BigInt(h.fee_burned) + BigInt(h.fee_priority))} /> : ""}</td>
                 </tr>
               ))}

@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { Block, Call, Hex, TxBody } from "@zkorp/spq-client";
-import { txGas } from "@zkorp/spq-client";
+import { GAS, txGas } from "@zkorp/spq-client";
 import { openDb } from "./db.ts";
 import { syncOnce, type Node } from "./sync.ts";
 import * as q from "./queries.ts";
@@ -11,8 +11,15 @@ const ALICE = h("alice");
 const BOB = h("bob");
 
 function tx(tag: string, sender: Hex, to: Hex, amount: string): TxBody {
-  return { hash: h(tag), sender, nonce: 0, price: "10", priority: "3", transfers: [{ recipient: to, amount }], definition: null };
+  return {
+    hash: h(tag), sender, nonce: 1, price: "10", priority: "3", action: "transfers", transfers: [{ recipient: to, amount }],
+    definition: null, effect: "paid", release_time: null,
+  };
 }
+/** The same transfer from an account with a delay: queued, to be released by a later block. */
+const delayed = (tag: string, sender: Hex, to: Hex, amount: string): TxBody => ({ ...tx(tag, sender, to, amount), effect: "delayed", release_time: 1_700_000_180 });
+const gasOf = (t: TxBody) =>
+  txGas({ action: t.action, transfers: t.transfers.length, definitionBytes: 0, signatures: 1, delayed: t.effect === "delayed" });
 
 /** A chain of blocks over `parent`, one per entry of `txsPerBlock`, tagged so branches differ. */
 function chain(branch: string, parent: Block | null, txsPerBlock: TxBody[][]): Block[] {
@@ -25,12 +32,15 @@ function chain(branch: string, parent: Block | null, txsPerBlock: TxBody[][]): B
       height,
       parent_hash: prev?.hash ?? h("none"),
       timestamp: 1_700_000_000 + height,
-      gas: txs.reduce((s, t) => s + txGas(t), 0),
+      gas: txs.reduce((s, t) => s + gasOf(t), 0),
       base_price: "4",
       reward_address: h("miner"),
       tx_list_commitment: h("c"),
+      release_commitment: h("r"),
       tx_hashes: txs.map((t) => t.hash),
+      tx_key_hashes: txs.map(() => ({ owner: h("key"), guardian: null })),
       transactions: txs,
+      releases: [],
     };
     out.push(block);
     prev = block;
@@ -51,7 +61,7 @@ function fakeNode(state: { blocks: Block[] }): Node {
         if (c.method === "spq_getAccount") {
           const { address } = c.params as { address: Hex };
           const top = state.blocks.at(-1)!;
-          return { tip: { hash: top.hash, height: top.height }, address, exists: true, balance: "0", nonce: 0, pool_tx: null };
+          return { tip: { hash: top.hash, height: top.height }, address, exists: true, balance: "0", nonce: 0, config: null, pool_tx: null, alert: null };
         }
         throw new Error(`unexpected ${c.method}`);
       });
@@ -110,10 +120,10 @@ test("a step that finds the chain unchanged does nothing; fees are split exactly
   await syncOnce(db, node);
   assert.deepEqual(await syncOnce(db, node), { added: 0, dropped: 0, tip: { hash: blocks[1].hash, height: 1 } });
   const t1 = q.transaction(db, h("t1")) as any;
-  // gas 53048, base 4 burned; priority min(3, 10-4) = 3 to the producer.
-  assert.equal(t1.gas, 53_048);
-  assert.equal(t1.fee_burned, String(53_048 * 4));
-  assert.equal(t1.fee_priority, String(53_048 * 3));
+  // gas 53176, base 4 burned; priority min(3, 10-4) = 3 to the producer.
+  assert.equal(t1.gas, 53_176);
+  assert.equal(t1.fee_burned, String(53_176 * 4));
+  assert.equal(t1.fee_priority, String(53_176 * 3));
 });
 
 test("a record created in a block is charged to the one transaction that can have created it", async () => {
@@ -122,6 +132,55 @@ test("a record created in a block is charged to the one transaction that can hav
   const blocks = chain("a", null, [[tx("t1", ALICE, BOB, "5")], [tx("t2", ALICE, BOB, "1"), tx("t3", BOB, CAROL, "1")]]);
   blocks[1].gas += 20_000; // CAROL's record
   await syncOnce(db, fakeNode({ blocks }));
-  assert.equal((q.transaction(db, h("t2")) as any).gas, 53_048);
-  assert.equal((q.transaction(db, h("t3")) as any).gas, 73_048);
+  assert.equal((q.transaction(db, h("t2")) as any).gas, 53_176);
+  assert.equal((q.transaction(db, h("t3")) as any).gas, 73_176);
+});
+
+test("a delayed transfer is waiting until a canonical block releases or drops it", async () => {
+  const db = openDb(":memory:");
+  const base = chain("a", null, [[], [delayed("d1", ALICE, BOB, "5"), delayed("d2", ALICE, BOB, "6")]]);
+  const state = { blocks: base };
+  const read: Hex[] = [];
+  const fake = fakeNode(state);
+  const node = { ...fake, batch: (calls: Call[]) => {
+    for (const c of calls) if (c.method === "spq_getAccount") read.push((c.params as { address: Hex }).address);
+    return fake.batch(calls);
+  } } as Node;
+  await syncOnce(db, node);
+  const stateOf = (tag: string) => (q.transaction(db, h(tag)) as any).delayed;
+  assert.deepEqual([stateOf("d1"), stateOf("d2")], ["waiting", "waiting"]);
+  assert.equal((q.transaction(db, h("d1")) as any).gas, 73_176); // the queue's row
+
+  read.length = 0;
+  const next = chain("a", base[1], [[], []]);
+  next[0].releases = [{ hash: h("d1"), sender: ALICE, outcome: "rescheduled", reason: null, release_time: 1_700_000_600 }];
+  next[1].releases = [
+    { hash: h("d1"), sender: ALICE, outcome: "released", reason: null, release_time: null },
+    { hash: h("d2"), sender: ALICE, outcome: "dropped", reason: "canceled", release_time: null },
+  ];
+  state.blocks = [...base, ...next];
+  await syncOnce(db, node);
+  assert.deepEqual([stateOf("d1"), stateOf("d2")], ["released", "dropped"]);
+  // The release moved both balances: they are read again although no transaction names them.
+  assert.ok(read.includes(ALICE) && read.includes(BOB));
+  assert.deepEqual((q.account(db, BOB, 50).history as any[]).map((x) => x.delayed).sort(), ["dropped", "released"]);
+
+  // A reorg takes the releasing block out: the transfers wait again.
+  state.blocks = [...base, ...chain("b", base[1], [[], [], []])];
+  await syncOnce(db, node);
+  assert.deepEqual([stateOf("d1"), stateOf("d2")], ["waiting", "waiting"]);
+});
+
+test("a config change's gas is the rest of its block when nothing else is unknown", async () => {
+  const db = openDb(":memory:");
+  const change: TxBody = { ...tx("c1", ALICE, BOB, "0"), action: "change_definition", transfers: [], effect: null };
+  const blocks = chain("a", null, [[tx("t1", ALICE, BOB, "5")], [change, tx("t2", BOB, ALICE, "1")], [{ ...change, hash: h("c2") }, tx("t3", BOB, h("carol"), "1")]]);
+  blocks[1].gas += 9_000; // what the change writes
+  blocks[2].gas += 9_000 + GAS.recordCreate;
+  await syncOnce(db, fakeNode({ blocks: blocks.slice(0, 2) }));
+  await syncOnce(db, fakeNode({ blocks }));
+  const gas = (tag: string) => (q.transaction(db, h(tag)) as any).gas;
+  assert.equal(gas("t2"), 53_176);
+  assert.equal(gas("c1"), gasOf(change) + 9_000);
+  assert.deepEqual([gas("c2"), gas("t3")], [null, null]); // the change's bytes or a record: never guessed
 });

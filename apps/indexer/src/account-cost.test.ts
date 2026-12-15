@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
+import { rmSync } from "node:fs";
 import { openDb, tx } from "./db.ts";
 import * as q from "./queries.ts";
 
@@ -14,8 +15,8 @@ function fill(db: DatabaseSync, n: number) {
       tx_count, burned, priority_fees, canonical, seen_at) VALUES (?, ?, ?, ?, 0, '1', ?, ?, 1, '0', '0', 1, 0)`,
   );
   const txr = db.prepare(
-    `INSERT INTO txs (hash, block_hash, position, sender, nonce, price, priority, definition, total_amount, gas, min_gas,
-      fee_burned, fee_priority, height) VALUES (?, ?, 0, ?, 0, '1', '1', NULL, '16', 0, 0, NULL, NULL, ?)`,
+    `INSERT INTO txs (hash, block_hash, position, sender, nonce, price, priority, action, definition, total_amount, gas, min_gas,
+      fee_burned, fee_priority, height) VALUES (?, ?, 0, ?, 0, '1', '1', 'transfers', NULL, '16', 0, 0, NULL, NULL, ?)`,
   );
   const tr = db.prepare("INSERT INTO transfers (tx_hash, block_hash, idx, recipient, amount, height) VALUES (?, ?, ?, ?, '1', ?)");
   tx(db, () => {
@@ -56,23 +57,11 @@ test("regression: an account's page costs the page, not the account's history", 
   assert.deepEqual(q.account(db, VICTIM, 3, 100).history.map((x) => x.height), [99, 98, 97]);
 });
 
-test("an index from before the height columns is migrated in place", () => {
-  const path = `${process.env.TEMP ?? "/tmp"}/idx-migrate-${process.pid}.db`;
+test("an index of the older transaction format is refused, not mixed with the new chain", () => {
+  const path = `${process.env.TEMP ?? "/tmp"}/idx-old-${process.pid}.db`;
   const old = new DatabaseSync(path);
-  old.exec(`CREATE TABLE blocks (hash TEXT PRIMARY KEY, height INTEGER NOT NULL, parent_hash TEXT NOT NULL, timestamp INTEGER NOT NULL,
-      gas INTEGER NOT NULL, base_price TEXT NOT NULL, reward_address TEXT NOT NULL, tx_list_commitment TEXT NOT NULL,
-      tx_count INTEGER NOT NULL, burned TEXT NOT NULL, priority_fees TEXT, canonical INTEGER NOT NULL, seen_at INTEGER NOT NULL);
-    CREATE TABLE txs (hash TEXT NOT NULL, block_hash TEXT NOT NULL, position INTEGER NOT NULL, sender TEXT NOT NULL,
-      nonce INTEGER NOT NULL, price TEXT NOT NULL, priority TEXT NOT NULL, definition TEXT, total_amount TEXT NOT NULL,
-      gas INTEGER, min_gas INTEGER NOT NULL, fee_burned TEXT, fee_priority TEXT, PRIMARY KEY (hash, block_hash));
-    CREATE TABLE transfers (tx_hash TEXT NOT NULL, block_hash TEXT NOT NULL, idx INTEGER NOT NULL, recipient TEXT NOT NULL,
-      amount TEXT NOT NULL, PRIMARY KEY (tx_hash, block_hash, idx));
-    INSERT INTO blocks VALUES ('0xb', 7, '0xa', 0, 0, '1', '0xr', '0xc', 1, '0', '0', 1, 0);
-    INSERT INTO txs VALUES ('0xt', '0xb', 0, '0xs', 0, '1', '1', NULL, '5', 0, 0, NULL, NULL);
-    INSERT INTO transfers VALUES ('0xt', '0xb', 0, '${VICTIM}', '5');`);
+  old.exec("CREATE TABLE txs (hash TEXT NOT NULL, block_hash TEXT NOT NULL, definition TEXT, height INTEGER)");
   old.close();
-  const db = openDb(path);
-  assert.equal((db.prepare("SELECT height FROM transfers").get() as { height: number }).height, 7);
-  assert.equal(q.account(db, VICTIM, 10).history[0].height, 7);
-  db.close();
+  assert.throws(() => openDb(path), /older version.*remove it/);
+  rmSync(path, { force: true }); // closed by openDb: Windows would refuse otherwise
 });

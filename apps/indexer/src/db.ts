@@ -32,7 +32,10 @@ CREATE TABLE IF NOT EXISTS txs (
   nonce INTEGER NOT NULL,
   price TEXT NOT NULL,
   priority TEXT NOT NULL,
+  action TEXT NOT NULL,
   definition TEXT,
+  effect TEXT,
+  release_time INTEGER,
   total_amount TEXT NOT NULL,
   gas INTEGER,
   min_gas INTEGER NOT NULL,
@@ -51,6 +54,17 @@ CREATE TABLE IF NOT EXISTS transfers (
   height INTEGER,
   PRIMARY KEY (tx_hash, block_hash, idx)
 );
+
+-- What each block's release phase did with the delayed transfers it examined.
+CREATE TABLE IF NOT EXISTS releases (
+  block_hash TEXT NOT NULL REFERENCES blocks(hash),
+  idx INTEGER NOT NULL,
+  tx_hash TEXT NOT NULL,
+  sender TEXT NOT NULL,
+  outcome TEXT NOT NULL,
+  PRIMARY KEY (block_hash, idx)
+);
+CREATE INDEX IF NOT EXISTS releases_tx ON releases(tx_hash);
 
 CREATE TABLE IF NOT EXISTS accounts (
   address TEXT PRIMARY KEY,
@@ -72,23 +86,20 @@ CREATE TABLE IF NOT EXISTS reorgs (
   added INTEGER NOT NULL,
   dropped_hashes TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS txs_sender_height ON txs(sender, height, position);
+CREATE INDEX IF NOT EXISTS transfers_recipient_height ON transfers(recipient, height);
 `;
 
 export function openDb(path: string): DatabaseSync {
   const db = new DatabaseSync(path);
   db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
-  db.exec(SCHEMA);
-  // Databases from before the height columns: add and fill them once.
-  for (const table of ["txs", "transfers"]) {
-    const cols = db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name);
-    if (!cols.includes("height")) {
-      db.exec(`ALTER TABLE ${table} ADD COLUMN height INTEGER;
-        UPDATE ${table} SET height = (SELECT height FROM blocks WHERE blocks.hash = ${table}.block_hash);`);
-    }
+  // An index of the "transfer" format holds another chain: upstream's node starts over from genesis too.
+  const cols = db.prepare("PRAGMA table_info(txs)").all().map((c) => c.name);
+  if (cols.length && !cols.includes("action")) {
+    db.close();
+    throw new Error(`${path} was written by an older version, for a chain that no longer runs: remove it to index the new one`);
   }
-  db.exec(`DROP INDEX IF EXISTS txs_sender; DROP INDEX IF EXISTS transfers_recipient;
-    CREATE INDEX IF NOT EXISTS txs_sender_height ON txs(sender, height, position);
-    CREATE INDEX IF NOT EXISTS transfers_recipient_height ON transfers(recipient, height);`);
+  db.exec(SCHEMA);
   return db;
 }
 

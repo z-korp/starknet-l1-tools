@@ -4,6 +4,11 @@ import { isHash } from "@zkorp/spq-client";
 const BLOCK_COLS = `hash, height, parent_hash, timestamp, gas, base_price, reward_address, tx_list_commitment, tx_count,
   burned, priority_fees, canonical`;
 
+/** Where the delayed transfer of `t` stands on the canonical chain; NULL for a transaction that has none. */
+const DELAYED = `CASE WHEN t.effect = 'delayed' THEN COALESCE(
+    (SELECT r.outcome FROM releases r JOIN blocks rb ON rb.hash = r.block_hash
+     WHERE r.tx_hash = t.hash AND rb.canonical = 1 AND r.outcome <> 'rescheduled'), 'waiting') END AS delayed`;
+
 export function status(db: DatabaseSync) {
   const head = db.prepare("SELECT hash, height FROM blocks WHERE canonical = 1 ORDER BY height DESC LIMIT 1").get() ?? null;
   const counts = db
@@ -30,7 +35,7 @@ export function block(db: DatabaseSync, id: string) {
   if (!row) return null;
   const txs = db
     .prepare(
-      `SELECT t.hash, t.position, t.sender, t.nonce, t.total_amount, t.gas, t.fee_burned, t.fee_priority,
+      `SELECT t.hash, t.position, t.sender, t.nonce, t.action, t.total_amount, t.gas, t.fee_burned, t.fee_priority,
         (SELECT COUNT(*) FROM transfers x WHERE x.tx_hash = t.hash AND x.block_hash = t.block_hash) AS transfer_count
        FROM txs t WHERE t.block_hash = ? ORDER BY t.position`,
     )
@@ -45,7 +50,7 @@ export function block(db: DatabaseSync, id: string) {
 export function transaction(db: DatabaseSync, hash: string) {
   const rows = db
     .prepare(
-      `SELECT t.*, b.height, b.timestamp, b.base_price, b.canonical
+      `SELECT t.*, b.height, b.timestamp, b.base_price, b.canonical, ${DELAYED}
        FROM txs t JOIN blocks b ON b.hash = t.block_hash WHERE t.hash = ? ORDER BY b.canonical DESC, b.height DESC`,
     )
     .all(hash);
@@ -56,7 +61,6 @@ export function transaction(db: DatabaseSync, hash: string) {
   return { ...rows[0], transfers, inclusions: rows.map((r) => ({ block_hash: r.block_hash, height: r.height, canonical: r.canonical })) };
 }
 
-/** An account's last stored state and its history on the canonical chain, newest first. */
 /**
  * An account's last stored state and its history on the canonical chain, newest first. Each side
  * walks its (address, height) index from the cursor down and stops after one page, so the cost is
@@ -68,7 +72,7 @@ export function account(db: DatabaseSync, address: string, limit: number, before
   const sent = db
     .prepare(
       `SELECT t.hash, t.height, b.timestamp, t.position, 'sent' AS direction, t.sender AS counterparty,
-         t.total_amount AS amount, t.fee_burned, t.fee_priority,
+         t.action, ${DELAYED}, t.total_amount AS amount, t.fee_burned, t.fee_priority,
          (SELECT COUNT(*) FROM transfers x WHERE x.tx_hash = t.hash AND x.block_hash = t.block_hash) AS transfer_count
        FROM txs t JOIN blocks b ON b.hash = t.block_hash
        WHERE t.sender = ?1 AND t.height < ?2 AND b.canonical = 1
@@ -90,14 +94,14 @@ export function account(db: DatabaseSync, address: string, limit: number, before
     groups.get(key)!.amounts.push(r.amount);
   }
   const txOf = db.prepare(
-    "SELECT t.sender, t.position, b.timestamp FROM txs t JOIN blocks b ON b.hash = t.block_hash WHERE t.hash = ? AND t.block_hash = ?",
+    `SELECT t.sender, t.position, b.timestamp, ${DELAYED} FROM txs t JOIN blocks b ON b.hash = t.block_hash WHERE t.hash = ? AND t.block_hash = ?`,
   );
   const received = [...groups.values()].flatMap((g) => {
-    const t = txOf.get(g.tx_hash, g.block_hash) as { sender: string; position: number; timestamp: number };
+    const t = txOf.get(g.tx_hash, g.block_hash) as { sender: string; position: number; timestamp: number; delayed: string | null };
     if (t.sender === address) return []; // listed as sent
     return [{
       hash: g.tx_hash, height: g.height, timestamp: t.timestamp, position: t.position, direction: "received",
-      counterparty: t.sender, amount: String(g.amounts.reduce((s, a) => s + BigInt(a), 0n)), // u128: not in SQLite
+      action: "transfers", delayed: t.delayed, counterparty: t.sender, amount: String(g.amounts.reduce((s, a) => s + BigInt(a), 0n)), // u128: not in SQLite
       fee_burned: null, fee_priority: null, transfer_count: g.amounts.length,
     }];
   });

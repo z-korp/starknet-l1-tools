@@ -5,12 +5,20 @@ import { newMnemonic, checkMnemonic, deriveSeed, encode, SEED_BYTES, REAL_PHRASE
 import { generateMnemonic, validateMnemonic } from "@scure/bip39";
 import { wordlist } from "@scure/bip39/wordlists/english.js";
 import { sealVault, openVault, WrongPassword } from "./vault.ts";
-import { initSignerSync, WalletKey, signTransfer, decodeTransaction } from "./signer.ts";
+import { txGas, type NetworkInfo } from "@zkorp/spq-client";
+import { initSignerSync, WalletKey, fundedKey, signTransfer, preview, decode } from "./signer.ts";
 
 // The devnet phrase of entropy 0x01…01 (32 bytes). (Zero entropy happens to share its checksum word with
 // standard BIP-39, the 1-in-256 case: that phrase is refused like any standard one.)
 const PHRASE = encode(new Uint8Array(32).fill(1));
 const NET1 = { genesisHash: "0x" + "11".repeat(32), scheme: "SLH-BLAKE2s-128s", index: 0 };
+
+// spq_getNetwork.delay_params.watchtowers of a local devnet (network 1, 256 funded accounts).
+const WATCHTOWERS = [
+  "0x0fbb7dfa5f25a80f201401f757802a14bdaacf1f4b087c1e1ec0d8c1443c6457",
+  "0xa2c87e2935bec277fe451f6e67fa2948ee650054aa86904751b0b679dd94f32e",
+  "0xecaec290079535fcf85ebab68db059bbe92713313ec9b9789a9a97fc735ac605",
+];
 
 initSignerSync({ module: readFileSync(new URL("../signer/demo_wallet_signer_bg.wasm", import.meta.url)) });
 
@@ -50,11 +58,33 @@ test("the seed gives a signer key whose address is stable", async () => {
   assert.match(key.address, /^0x[0-9a-f]{64}$/);
   const again = WalletKey.fromSeed(NET1.scheme, await deriveSeed(PHRASE, NET1));
   assert.equal(key.address, again.address);
-  const signed = signTransfer(key, { nonce: 0, price: "10", priority: "2", transfers: [{ recipient: "0x" + "ab".repeat(32), amount: "5" }] });
-  const view = JSON.parse(decodeTransaction(signed.raw));
+  const recipient = "0x" + "ab".repeat(32);
+  const request = { network: 1, nonce: 1, price: "10", priority: "2", transfers: [{ recipient, amount: "5" }] };
+  const signed = signTransfer(key, request);
+  const view = decode(signed.raw);
   assert.equal(view.sender, key.address);
-  assert.equal(view.signatureVerifies, true);
-  assert.equal(signed.transactionBytes, 8017);
+  assert.equal(view.signaturesVerify, true);
+  assert.equal(view.declaration, null);
+  assert.deepEqual(view.transfers, request.transfers);
+  // The kind byte, the 136-byte body, the signer set's byte, then the scheme, the key and the signature.
+  assert.equal(signed.transactionBytes, 1 + 136 + 1 + 1 + 32 + 7856);
+  // The first transaction declares the account, and only that one; our gas schedule is the signer's.
+  const first = { ...request, nonce: 0 };
+  assert.equal(decode(signTransfer(key, first).raw).declaration!.address, key.address);
+  const gas = { action: "transfers" as const, transfers: 1, signatures: 1, delayed: false };
+  assert.equal(preview(key, request, [], "1", "1000000").gas, txGas({ ...gas, definitionBytes: 0 }));
+  assert.equal(preview(key, first, [recipient], "1", "1000000").gas, txGas({ ...gas, definitionBytes: 59 }, 1));
+});
+
+test("funded accounts are the devnet's: checked against the whitelist a node answers", () => {
+  const net = {
+    network_id: 1, scheme: "SLH-BLAKE2s-128s", block_interval_secs: 10,
+    delay_params: { min_transfer_delay_seconds: 180, max_transfer_delay_seconds: 172_800 },
+  } as NetworkInfo;
+  // Of 256 funded accounts, the watchtowers spq_getNetwork lists are 248, 250 and 252.
+  assert.equal(WATCHTOWERS.includes(fundedKey(net, 248).address), true);
+  assert.equal(fundedKey(net, 254).guardian, undefined);
+  assert.equal(fundedKey(net, 255).guardian, fundedKey(net, 0).address);
 });
 
 test("vault: round trip, wrong password, tampering, weak password", async () => {

@@ -1,5 +1,5 @@
 import { createServer } from "node:http";
-import { SpqClient } from "@zkorp/spq-client";
+import { SpqClient, TX_FORMAT } from "@zkorp/spq-client";
 import { openDb } from "./db.ts";
 import { syncOnce, ChainMoved } from "./sync.ts";
 import { route } from "./api.ts";
@@ -13,11 +13,17 @@ const POLL_MS = Number(process.env.POLL_MS ?? 1000);
 
 const db = openDb(DB_PATH);
 const node = new SpqClient(RPC_URL);
+let formatChecked = false;
 
 // shortcut: polls spq_getTip, since the API has no block stream; switch to a subscription once the node offers one.
 async function loop() {
   for (;;) {
     try {
+      if (!formatChecked) {
+        const { tx_format } = await node.network();
+        if (tx_format !== TX_FORMAT) throw new Error(`the node's tx_format is "${tx_format}", not "${TX_FORMAT}"`);
+        formatChecked = true;
+      }
       const r = await syncOnce(db, node, START_HEIGHT);
       if (r.dropped) console.log(`reorg: dropped ${r.dropped}, added ${r.added}, tip ${r.tip?.height}`);
       else if (r.added) console.log(`+${r.added} block(s), tip ${r.tip?.height}`);

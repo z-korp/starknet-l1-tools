@@ -9,7 +9,8 @@
  */
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { Buckets, clientKey } from "@zkorp/spq-client/ratelimit";
-import { txGas } from "@zkorp/spq-client";
+import { GAS, txGas } from "@zkorp/spq-client";
+import { decode, type TransactionView } from "@zkorp/spq-wallet-core/signer";
 
 export { Buckets };
 
@@ -40,48 +41,33 @@ export interface Config {
   allowOrigin: string;
 }
 
-/** What the gateway needs from a canonically encoded transaction (ledger_core TxBody layout), or null. */
-export interface TxSummary {
-  sender: string;
-  price: bigint;
-  priority: bigint;
-  amounts: bigint[];
-  total: bigint;
-  definitionBytes: number;
-}
-const u128 = (b: Buffer, o: number) => b.readBigUInt64LE(o) + (b.readBigUInt64LE(o + 8) << 64n);
-export function txSummary(hex: string): TxSummary | null {
-  if (!/^0x[0-9a-f]+$/.test(hex) || hex.length % 2) return null;
-  const b = Buffer.from(hex.slice(2), "hex");
-  // sender 32, nonce u64, price u128, priority u128, transfer count u32 LE, 48 bytes each
-  // (recipient 32, amount u128), then the definition as a u32 LE length and its bytes.
-  if (b.length < 80) return null;
-  const n = b.readUInt32LE(72);
-  if (n > 16 || b.length < 80 + 48 * n) return null;
-  const amounts = Array.from({ length: n }, (_, i) => u128(b, 76 + 48 * i + 32));
-  return {
-    sender: "0x" + b.subarray(0, 32).toString("hex"),
-    price: u128(b, 40),
-    priority: u128(b, 56),
-    amounts,
-    total: amounts.reduce((a, x) => a + x, 0n),
-    definitionBytes: b.readUInt32LE(76 + 48 * n),
-  };
+/** The transaction `hex` encodes, read by the node's own decoder, or null if it is not a canonical one. */
+export function readTransaction(hex: string): TransactionView | null {
+  try {
+    return decode(hex);
+  } catch {
+    return null;
+  }
 }
 
 /**
  * Why a transaction from a funded (public-key) account is not an acceptable faucet payment, or
  * null. The keys are public, so the gateway bounds everything the sender can lose, fees included:
- * one transfer, no definition change, a price near the base price, a small priority, and
- * amount + worst-case gas × price under the cap.
+ * one transfer signed by the account alone, no config change (it could lock the account), no alert
+ * (three funded accounts are the devnet's watchtowers), a price near the base price, a small
+ * priority, and amount + worst-case gas × price under the cap. A first transaction carries the
+ * account's declaration, which the node holds to the sender's address: it is allowed, and priced.
  */
-export function faucetRefusal(t: TxSummary, nextBasePrice: bigint, cfg: Config["faucet"]): string | null {
-  if (t.amounts.length !== 1 || t.definitionBytes !== 0) return "one transfer, no definition";
-  if (t.total > cfg.maxAmount) return `at most ${cfg.maxAmount} per transaction`;
-  if (t.price > 2n * nextBasePrice) return "price above twice the base price";
-  if (t.priority > cfg.maxPriority) return `priority above ${cfg.maxPriority}`;
-  const maxGas = BigInt(txGas({ transfers: [{ recipient: "0x", amount: "0" }], definition: null }, 1));
-  if (t.total + maxGas * t.price > cfg.maxAmount) return `amount plus fees above ${cfg.maxAmount}`;
+export function faucetRefusal(t: TransactionView, nextBasePrice: bigint, cfg: Config["faucet"]): string | null {
+  if (t.action !== "transfers" || t.transfers.length !== 1 || t.signerSet !== "owner") return "one transfer, signed by the account alone";
+  const amount = BigInt(t.transfers[0].amount);
+  const price = BigInt(t.price);
+  if (amount > cfg.maxAmount) return `at most ${cfg.maxAmount} per transaction`;
+  if (price > 2n * nextBasePrice) return "price above twice the base price";
+  if (BigInt(t.priority) > cfg.maxPriority) return `priority above ${cfg.maxPriority}`;
+  const definitionBytes = t.declaration ? t.declaration.declarationBytes - GAS.saltBytes : 0;
+  const maxGas = BigInt(txGas({ action: "transfers", transfers: 1, definitionBytes, signatures: 1, delayed: true }, 1));
+  if (amount + maxGas * price > cfg.maxAmount) return `amount plus fees above ${cfg.maxAmount}`;
   return null;
 }
 
@@ -178,7 +164,7 @@ export function createHandler(
     if (submitted.length && !submits.take(client, submitted.length)) return rpcError(429, -32005, "too many submissions, slow down");
     for (const c of submitted) {
       const tx = (c as { params?: { transaction?: unknown } }).params?.transaction;
-      const sum = typeof tx === "string" ? txSummary(tx.toLowerCase()) : null;
+      const sum = typeof tx === "string" ? readTransaction(tx) : null;
       // Refuse what cannot be read rather than forward it unchecked: the faucet rules must not
       // depend on the node rejecting every malformed variant.
       if (!sum) return rpcError(400, -32602, "transaction must be a canonical 0x-hex transaction");

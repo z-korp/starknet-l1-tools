@@ -1,8 +1,8 @@
 import { createServer } from "node:http";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { SpqClient } from "@zkorp/spq-client";
-import { initSignerSync, WalletKey } from "@zkorp/spq-wallet-core/signer";
+import { SpqClient, TX_FORMAT } from "@zkorp/spq-client";
+import { initSignerSync, fundedKey } from "@zkorp/spq-wallet-core/signer";
 import { createHandler } from "./gateway.ts";
 
 const env = (k: string, d: string) => process.env[k] ?? d;
@@ -13,7 +13,9 @@ const node = new SpqClient(NODE_URL);
 const net = await (async () => {
   for (;;) {
     try {
-      return await node.network();
+      const n = await node.network();
+      if (n.tx_format !== TX_FORMAT) throw new Error(`the node's tx_format is "${n.tx_format}", not "${TX_FORMAT}"`);
+      return n;
     } catch (e) {
       console.error("waiting for the node:", e instanceof Error ? e.message : e);
       await new Promise((r) => setTimeout(r, 3000));
@@ -23,7 +25,7 @@ const net = await (async () => {
 initSignerSync({ module: readFileSync(createRequire(import.meta.url).resolve("@zkorp/spq-wallet-core/signer.wasm")) });
 const funded = new Set<string>();
 for (let i = 0; i < net.funded_accounts; i++) {
-  const k = WalletKey.funded(BigInt(net.network_id), i, net.scheme);
+  const k = fundedKey(net, i);
   funded.add(k.address);
   k.free();
 }

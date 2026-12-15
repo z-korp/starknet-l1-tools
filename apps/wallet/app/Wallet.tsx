@@ -1,7 +1,8 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { SpqClient, RpcError, isHash, idleAccount, type Account, type Hex, type NetworkInfo, type Tip } from "@zkorp/spq-client";
+import { SpqClient, RpcError, TX_FORMAT, isHash, idleAccount, type Account, type Hex, type NetworkInfo, type Tip } from "@zkorp/spq-client";
 import { newMnemonic, checkMnemonic, deriveSeed, sealVault, openVault, WrongPassword, type VaultFile } from "@zkorp/spq-wallet-core";
+import type { TransferPreview } from "@zkorp/spq-wallet-core/signer";
 import { Signer } from "@/lib/signer";
 
 const RPC_URL = process.env.NEXT_PUBLIC_SPQ_RPC_URL ?? "http://127.0.0.1:9545/v0";
@@ -40,7 +41,10 @@ export function Wallet() {
 
   useEffect(() => {
     setVault(loadVault());
-    node.network().then(setNet, (e) => setNetError(`node unreachable (${RPC_URL}): ${e.message}`));
+    node.network().then((n) => {
+      if (n.tx_format === TX_FORMAT) setNet(n);
+      else setNetError(`this node takes "${n.tx_format}" transactions, and this wallet signs "${TX_FORMAT}" ones`);
+    }, (e) => setNetError(`node unreachable (${RPC_URL}): ${e.message}`));
   }, []);
 
   const lock = useCallback(() => {
@@ -225,14 +229,17 @@ function Account({ net, address, signer }: { net: NetworkInfo; address: Hex; sig
     try {
       // An account pays one transaction per block: pay from the first of the last few funded
       // accounts with nothing in the pool, so that visitors in the same block do not collide.
+      // Those of odd index have a guardian and a delay, and the watchtowers are left to alerts.
       const last = Number(process.env.NEXT_PUBLIC_FAUCET_INDEX ?? (net.funded_accounts - 1));
-      const indexes = Array.from({ length: Math.min(FAUCET_PAYERS, last + 1) }, (_, i) => last - i);
-      const addresses = await Promise.all(indexes.map((index) => signer.call<Hex>({ op: "faucetAddress", network: net.network_id, index, scheme: net.scheme })));
-      const [t, payer] = await Promise.all([node.tip(), idleAccount(node, addresses)]);
+      const { watchtowers } = net.delay_params;
+      const even = Array.from({ length: FAUCET_PAYERS + watchtowers.length }, (_, i) => last - (last % 2) - 2 * i).filter((i) => i >= 0);
+      const all = await Promise.all(even.map(async (index) => ({ index, address: await signer.call<Hex>({ op: "faucetAddress", net, index }) })));
+      const payers = all.filter((p) => !watchtowers.includes(p.address)).slice(0, FAUCET_PAYERS);
+      const [t, payer] = await Promise.all([node.tip(), idleAccount(node, payers.map((p) => p.address))]);
       if (!payer) return setFaucetMsg("The faucet is busy until the next block: try again in about a minute.");
       const signed = await signer.call<{ hash: Hex; raw: Hex }>({
-        op: "faucet", network: net.network_id, index: indexes[addresses.indexOf(payer.address)], scheme: net.scheme,
-        request: { nonce: payer.nonce, price: String(BigInt(t.next_base_price) * 2n), priority: "1", transfers: [{ recipient: address, amount: FAUCET_AMOUNT }] },
+        op: "faucet", net, index: payers.find((p) => p.address === payer.address)!.index,
+        request: { network: net.network_id, nonce: payer.nonce, price: String(BigInt(t.next_base_price) * 2n), priority: "1", transfers: [{ recipient: address, amount: FAUCET_AMOUNT }] },
       });
       await node.submitTransaction(signed.raw);
       setSent((l) => [{ hash: signed.hash, to: address, amount: FAUCET_AMOUNT, status: "pool" }, ...l]);
@@ -289,7 +296,10 @@ function Account({ net, address, signer }: { net: NetworkInfo; address: Hex; sig
               <tr key={`${h.hash}-${h.direction}`}>
                 <td><a href={`${EXPLORER_URL}/block/${h.height}`} target="_blank" rel="noreferrer">{h.height}</a></td>
                 <td><a className="mono" href={`${EXPLORER_URL}/tx/${h.hash}`} target="_blank" rel="noreferrer">{short(h.hash)}</a></td>
-                <td>{h.direction === "sent" ? <span className="pill warn">sent</span> : <span className="pill ok">received</span>}</td>
+                <td>
+                  {h.direction === "sent" ? <span className="pill warn">sent</span> : <span className="pill ok">received</span>}
+                  {h.delayed && h.delayed !== "released" && <> <span className={h.delayed === "dropped" ? "pill bad" : "pill warn"}>{h.delayed}</span></>}
+                </td>
                 <td className="mono">{h.direction === "sent" ? `${h.transfer_count} recipient(s)` : short(h.counterparty)}</td>
                 <td className="num">{h.direction === "sent" ? "−" : "+"}{fmt(h.amount)}</td>
                 <td className="num">{h.fee_burned === null || h.fee_burned === undefined ? "" : fmt(BigInt(h.fee_burned) + BigInt(h.fee_priority))}</td>
@@ -299,8 +309,8 @@ function Account({ net, address, signer }: { net: NetworkInfo; address: Hex; sig
         )}
       </section>
       <div className="grid2">
-        <section className="card"><h2>Delayed transfers</h2><p className="note">Not run by the node yet: transfers execute at once.</p></section>
-        <section className="card"><h2>Guardian and watchtowers</h2><p className="note">Not run by the node yet. Single-key account (1-of-1).</p></section>
+        <section className="card"><h2>Delayed transfers</h2><p className="note">This wallet&apos;s accounts have no transfer delay: what they send is paid in its block. A transfer from another account may wait; it is received once released.</p></section>
+        <section className="card"><h2>Guardian and watchtowers</h2><p className="note">None: a single-key account (1-of-1). This wallet does not change an account&apos;s config yet.</p></section>
       </div>
     </>
   );
@@ -318,7 +328,7 @@ function Send({ net, address, signer, acc, tip, onSent }: { net: NetworkInfo; ad
   const [to, setTo] = useState("");
   const [amount, setAmount] = useState("");
   const [priority, setPriority] = useState("1");
-  const [pv, setPv] = useState<any>();
+  const [pv, setPv] = useState<TransferPreview>();
   const [err, setErr] = useState<string>();
   const [busy, setBusy] = useState(false);
 
@@ -330,7 +340,7 @@ function Send({ net, address, signer, acc, tip, onSent }: { net: NetworkInfo; ad
     if (!/^\d+$/.test(priority.trim())) throw new Error("priority: a whole number");
     if (!acc || !tip) throw new Error("account not read yet");
     const price = BigInt(tip.next_base_price) * 2n + BigInt(priority);
-    return { recipient: recipient as Hex, req: { nonce: acc.nonce, price: String(price), priority: priority.trim(), transfers: [{ recipient, amount: amount.trim() }] } };
+    return { recipient: recipient as Hex, req: { network: net.network_id, nonce: acc.nonce, price: String(price), priority: priority.trim(), transfers: [{ recipient, amount: amount.trim() }] } };
   };
 
   const doPreview = async () => {
@@ -339,7 +349,7 @@ function Send({ net, address, signer, acc, tip, onSent }: { net: NetworkInfo; ad
     try {
       const { recipient, req } = request();
       const exists = (await node.account(recipient)).exists;
-      setPv(await signer.call({ op: "preview", sender: address, request: req, createdRecords: exists ? 0 : 1, basePrice: tip!.next_base_price, balance: acc!.balance }));
+      setPv(await signer.call({ op: "preview", request: req, newRecipients: exists ? [] : [recipient], basePrice: tip!.next_base_price, balance: acc!.balance }));
     } catch (e) {
       setErr(e instanceof Error ? e.message : String(e));
     }
@@ -350,7 +360,7 @@ function Send({ net, address, signer, acc, tip, onSent }: { net: NetworkInfo; ad
     setErr(undefined);
     try {
       const { req } = request();
-      const signed = await signer.call<{ hash: Hex; raw: Hex; signingMs: number }>({ op: "sign", request: req });
+      const signed = await signer.call<{ hash: Hex; raw: Hex }>({ op: "sign", request: req });
       const r = await node.submitTransaction(signed.raw);
       onSent({ hash: r.hash, to: req.transfers[0].recipient, amount: req.transfers[0].amount, status: r.status });
       setPv(undefined);
@@ -370,7 +380,7 @@ function Send({ net, address, signer, acc, tip, onSent }: { net: NetworkInfo; ad
       {!pv ? <button onClick={doPreview} disabled={!acc}>Preview fees</button> : (
         <>
           <dl className="kv">
-            <dt>Gas</dt><dd>{fmt(String(pv.gas))}</dd>
+            <dt>Gas</dt><dd>{fmt(String(pv.gas))}{pv.declarationGas !== null && <span className="note"> of which {fmt(String(pv.declarationGas))} to declare the account, in its first transaction only</span>}</dd>
             <dt>Current base price</dt><dd>{fmt(tip?.next_base_price ?? "")}</dd>
             <dt>Fee at the base price</dt><dd>{pv.feeAtBasePrice ? fmt(pv.feeAtBasePrice) : "—"} <span className="note">of which burned {pv.burnedAtBasePrice ? fmt(pv.burnedAtBasePrice) : "—"}, to the producer {pv.tipAtBasePrice ? fmt(pv.tipAtBasePrice) : "—"}</span></dd>
             <dt>Maximum fee</dt><dd>{fmt(pv.maxFee)}</dd>

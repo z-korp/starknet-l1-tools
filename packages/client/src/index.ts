@@ -13,6 +13,25 @@ export interface TipRef {
   height: number;
 }
 
+/** The transaction format this client reads: the account design (`spq_getNetwork.tx_format`). */
+export const TX_FORMAT = "action";
+
+/** What the rules of delays, alerts and config changes read. Times in seconds. */
+export interface DelayParams {
+  min_transfer_delay_seconds: number;
+  max_transfer_delay_seconds: number;
+  max_owner_delay_seconds: number;
+  max_recovery_delay_seconds: number;
+  time_grid_seconds: number;
+  /** The delay of each alert level, level 1 first. */
+  alert_delays_seconds: number[];
+  /** The whitelist: the only accounts a config may name as watchtowers. */
+  watchtowers: Hex[];
+  max_config_change_tip: Decimal;
+  max_alert_tip: Decimal;
+  block_release_gas_limit: number;
+}
+
 export interface NetworkInfo {
   api_version: string;
   network_id: number;
@@ -23,6 +42,7 @@ export interface NetworkInfo {
   max_future_timestamp_secs: number;
   funded_accounts: number;
   node_commit: string | null;
+  delay_params: DelayParams;
 }
 
 export interface Tip {
@@ -32,19 +52,69 @@ export interface Tip {
   next_base_price: Decimal;
 }
 
+/** An account's config: who signs, how long its actions wait, and who can make them wait longer. */
+export interface Definition {
+  key_hashes: Hex[];
+  threshold: number;
+  transfer_delay_seconds: number;
+  owner_delay_seconds: number;
+  /** `null` when the guardian alone changes nothing. */
+  recovery_delay_seconds: number | null;
+  watchtowers: Hex[];
+  guardian: Hex | null;
+}
+
+export interface PendingChange {
+  /** The fields the change sets, and no other. */
+  change: Partial<Definition>;
+  signer_set: "owner" | "both" | "guardian";
+  requested_at: number;
+  own_due_time: number;
+  /** Until when watchtower alerts hold it, or `null`. */
+  held_until: number | null;
+  due: boolean;
+}
+
+export interface AccountConfig {
+  timestamp: number;
+  stored: Definition;
+  in_force: Definition;
+  cancel_count: number;
+  pending_change: PendingChange | null;
+  transfers_blocked: boolean;
+}
+
+/** An account's last alert: active in a block stamped before `expires_at`. */
+export interface Alert {
+  level: number;
+  raised_at: number;
+  expires_at: number;
+}
+
 export interface Account {
   tip: TipRef;
   address: Hex;
   exists: boolean;
   balance: Decimal;
   nonce: number;
+  /** `null` for an account that has not sent its first transaction, which declares it. */
+  config: AccountConfig | null;
   pool_tx: Hex | null;
+  alert: Alert | null;
+}
+
+/** Where a delayed transfer stands at the tip. */
+export interface Delayed {
+  state: "waiting" | "released" | "dropped";
+  reason: "canceled" | "insufficient_funds" | null;
+  release_time: number;
+  block_hash: Hex | null;
 }
 
 export type TxStatus =
   | { tip: TipRef; status: "unknown" | "waiting" }
   | { tip: TipRef; status: "pool"; price_below_base: boolean }
-  | { tip: TipRef; status: "included"; block_hash: Hex; height: number; position: number; depth: number };
+  | { tip: TipRef; status: "included"; block_hash: Hex; height: number; position: number; depth: number; delayed: Delayed | null };
 
 export interface SubmitResult {
   hash: Hex;
@@ -62,8 +132,22 @@ export interface TxBody {
   nonce: number;
   price: Decimal;
   priority: Decimal;
+  action: "transfers" | "change_definition" | "alert";
   transfers: Transfer[];
+  /** The definition an account's first transaction declares, encoded. */
   definition: Hex | null;
+  /** What the block did with a transfer; `null` for another action or off the current chain. */
+  effect: "paid" | "delayed" | null;
+  release_time: number | null;
+}
+
+/** What a block's release phase did with one delayed transfer. */
+export interface Release {
+  hash: Hex;
+  sender: Hex;
+  outcome: "released" | "rescheduled" | "dropped";
+  reason: "canceled" | "insufficient_funds" | null;
+  release_time: number | null;
 }
 
 export interface Block {
@@ -75,9 +159,14 @@ export interface Block {
   base_price: Decimal;
   reward_address: Hex;
   tx_list_commitment: Hex;
+  release_commitment: Hex;
   tx_hashes: Hex[];
+  /** The hashes of the keys that signed each transaction, in the order of `tx_hashes`. */
+  tx_key_hashes: { owner: Hex | null; guardian: Hex | null }[];
   /** Present when asked with `bodies: true`; `null` if the node does not hold every body. */
   transactions?: TxBody[] | null;
+  /** Present when asked with `releases: true`; `null` for a block off the current chain. */
+  releases?: Release[] | null;
 }
 
 export type BlockId = Hex | number | "latest";
@@ -89,12 +178,23 @@ export const ERROR_NAMES: Readonly<Record<number, string>> = {
   3: "NEVER_INCLUDABLE",
   4: "NONCE_EXPIRED",
   5: "NONCE_AHEAD",
-  6: "GAS_ABOVE_MAX",
   7: "BALANCE_NOT_COVERED",
   8: "POOL_FULL",
   9: "MARGIN_NOT_MET",
   10: "WAITING_FULL",
+  11: "RULE_NOT_MET",
   20: "TIP_MOVED",
+  21: "BROKEN_STATE",
+  31: "TRANSFER_BLOCKED",
+  32: "CHANGE_WEAKER_THAN_PENDING",
+  33: "CHANGE_INSIDE_SPACING",
+  34: "SIGNER_SET_NOT_ALLOWED",
+  35: "PRIORITY_ABOVE_CAP",
+  36: "WATCHTOWER_NOT_ON_WHITELIST",
+  37: "CONFIG_NAMES_ITSELF",
+  38: "ALERT_LEVEL_NAMES_NO_STEP",
+  39: "ALERT_NOT_ABOVE_ACTIVE",
+  41: "RECOVERY_OFF",
   [-32700]: "PARSE_ERROR",
   [-32600]: "INVALID_REQUEST",
   [-32601]: "METHOD_NOT_FOUND",
@@ -126,7 +226,7 @@ export interface Methods {
   spq_getNetwork: { params: undefined; result: NetworkInfo };
   spq_getTip: { params: undefined; result: Tip };
   spq_getAccount: { params: { address: Hex; at?: Hex }; result: Account };
-  spq_getBlock: { params: { block_id: BlockId; bodies?: boolean }; result: Block | null };
+  spq_getBlock: { params: { block_id: BlockId; bodies?: boolean; releases?: boolean }; result: Block | null };
   spq_getTransactionStatus: { params: { hash: Hex; at?: Hex }; result: TxStatus };
   spq_submitTransaction: { params: { transaction: Hex }; result: SubmitResult };
 }
@@ -246,20 +346,38 @@ export const GAS = {
   bodyByte: 16,
   recordCreate: 20_000,
   definitionByte: 64,
-  minBodyBytes: 80,
+  delayedRow: 20_000,
+  /** The body without its declaration and its action's payload. */
+  minBodyBytes: 84,
+  saltBytes: 32,
   transferBytes: 48,
 } as const;
 
-/** Gas of `tx` if it creates `createdRecords` account records (ledger_core `tx_gas`). */
-export function txGas(tx: Pick<TxBody, "transfers" | "definition">, createdRecords = 0): number {
-  const defBytes = tx.definition ? (tx.definition.length - 2) / 2 : 0;
-  const bodyBytes = GAS.minBodyBytes + tx.transfers.length * GAS.transferBytes + defBytes;
+export interface GasInputs {
+  action: TxBody["action"];
+  transfers: number;
+  /** Length of the definition an account's first transaction declares; 0 for a later one. */
+  definitionBytes: number;
+  /** One, or two when the guardian signs too. */
+  signatures: number;
+  delayed: boolean;
+}
+
+/**
+ * Gas of a transaction that creates (or, delayed, pays for) `createdRecords` account records
+ * (ledger_core `action_gas`). For `change_definition` it is a lower bound: the API does not give
+ * the change, whose bytes and resulting definition are charged too.
+ */
+export function txGas(tx: GasInputs, createdRecords = 0): number {
+  const declarationBytes = tx.definitionBytes && tx.definitionBytes + GAS.saltBytes;
+  const payloadBytes = { transfers: 4 + tx.transfers * GAS.transferBytes, change_definition: 7, alert: 1 }[tx.action];
   return (
-    GAS.signature +
-    (1 + tx.transfers.length) * GAS.balanceChange +
-    bodyBytes * GAS.bodyByte +
-    createdRecords * GAS.recordCreate +
-    defBytes * GAS.definitionByte
+    tx.signatures * GAS.signature +
+    (1 + tx.transfers) * GAS.balanceChange +
+    (GAS.minBodyBytes + declarationBytes + payloadBytes) * GAS.bodyByte +
+    tx.definitionBytes * GAS.definitionByte +
+    (tx.delayed ? GAS.delayedRow : 0) +
+    createdRecords * GAS.recordCreate
   );
 }
 

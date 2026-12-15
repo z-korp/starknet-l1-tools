@@ -1,11 +1,12 @@
 /* @ts-self-types="./demo_wallet_signer.d.ts" */
 
 /**
- * A devnet account's signing key, held in the browser's memory. This type gives JavaScript the
- * address and the public key and not the signing key, but JavaScript made the key from a seed
- * it holds (or from a funded account's public seed), so the key is no secret from the page.
- * The signer worker keeps every key it loads until the worker ends, so it never calls
- * `free()`; a caller that drops a key early frees it with `free()`.
+ * A devnet account's signing key with the account it signs for, held in the browser's memory.
+ * This type gives JavaScript the address and the public key and not the signing key, but
+ * JavaScript made the key from a seed it holds (or from a funded account's public seed), so
+ * the key is no secret from the page. The signer worker keeps every key it loads until the
+ * worker ends, so it never calls `free()`; a caller that drops a key early frees it with
+ * `free()`.
  */
 export class WalletKey {
     static __wrap(ptr) {
@@ -25,7 +26,8 @@ export class WalletKey {
         wasm.__wbg_walletkey_free(ptr, 0);
     }
     /**
-     * The account's address, `0x` and 64 hex digits.
+     * The account's address, `0x` and 64 hex digits: the address of its declaration, not of
+     * its key.
      * @returns {string}
      */
     get address() {
@@ -41,8 +43,38 @@ export class WalletKey {
         }
     }
     /**
-     * The key that `seed_hex` (`0x` and the scheme's seed length in hex, drawn at random by the
-     * browser) gives under the scheme named `scheme_name`: an account made in the wallet.
+     * The action `request_json` asks for, signed by this key as the owner of its own account
+     * and by `guardian`'s as its guardian: what the signer set `both` carries. A request of
+     * another set is signed as [`Self::sign_action`] signs it, without `guardian`.
+     * @param {string} request_json
+     * @param {WalletKey} guardian
+     * @returns {string}
+     */
+    coSignAction(request_json, guardian) {
+        let deferred3_0;
+        let deferred3_1;
+        try {
+            _assertClass(guardian, WalletKey);
+            const ptr0 = passStringToWasm0(request_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            const len0 = WASM_VECTOR_LEN;
+            const ret = wasm.walletkey_coSignAction(this.__wbg_ptr, ptr0, len0, guardian.__wbg_ptr);
+            var ptr2 = ret[0];
+            var len2 = ret[1];
+            if (ret[3]) {
+                ptr2 = 0; len2 = 0;
+                throw takeFromExternrefTable0(ret[2]);
+            }
+            deferred3_0 = ptr2;
+            deferred3_1 = len2;
+            return getStringFromWasm0(ptr2, len2);
+        } finally {
+            wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+        }
+    }
+    /**
+     * The account of the key that `seed_hex` (`0x` and the scheme's seed length in hex, drawn
+     * at random by the browser) gives under the scheme named `scheme_name`: an account made
+     * in the wallet, a single-key account under the wallet's fixed salt.
      * @param {string} scheme_name
      * @param {string} seed_hex
      * @returns {WalletKey}
@@ -66,23 +98,88 @@ export class WalletKey {
         return WalletKey.__wrap(ret[0]);
     }
     /**
-     * The key of funded account `index` of the devnet with network id `network`, under the
-     * signature scheme its standard names `scheme_name` (for example `SLH-BLAKE2s-128s`).
+     * Funded account `index` of the devnet with network id `network`, under the signature
+     * scheme its standard names `scheme_name` (for example `SLH-BLAKE2s-128s`), whose blocks
+     * come every `block_interval_secs` seconds and whose transfer delays run from
+     * `min_transfer_delay_secs` to `max_transfer_delay_secs`: its key, and the declaration
+     * whose address the devnet's genesis state funds. One of odd index names funded account 0
+     * as its guardian.
+     *
+     * # Errors
+     *
+     * An unknown scheme, a shortest transfer delay above the longest, or a longest above
+     * 365 days, which no network allows.
      * @param {bigint} network
      * @param {number} index
      * @param {string} scheme_name
+     * @param {bigint} block_interval_secs
+     * @param {bigint} min_transfer_delay_secs
+     * @param {bigint} max_transfer_delay_secs
      * @returns {WalletKey}
      */
-    static funded(network, index, scheme_name) {
+    static funded(network, index, scheme_name, block_interval_secs, min_transfer_delay_secs, max_transfer_delay_secs) {
         const val2 = BigInt.asIntN(64, network);
         const val3 = +index;
+        const val4 = BigInt.asIntN(64, block_interval_secs);
+        const val5 = BigInt.asIntN(64, min_transfer_delay_secs);
+        const val6 = BigInt.asIntN(64, max_transfer_delay_secs);
         const ptr0 = passStringToWasm0(scheme_name, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
         const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.walletkey_funded(val2, val3, ptr0, len0);
+        const ret = wasm.walletkey_funded(val2, val3, ptr0, len0, val4, val5, val6);
         if (ret[2]) {
             throw takeFromExternrefTable0(ret[1]);
         }
         return WalletKey.__wrap(ret[0]);
+    }
+    /**
+     * The account's guardian, `0x` hex, which co-signs its transfers; `undefined` for none.
+     * @returns {string | undefined}
+     */
+    get guardian() {
+        const ret = wasm.walletkey_guardian(this.__wbg_ptr);
+        let v1;
+        if (ret[0] !== 0) {
+            v1 = getStringFromWasm0(ret[0], ret[1]);
+            wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+        }
+        return v1;
+    }
+    /**
+     * The cost of the action `request_json` (an `ActionRequest`) asks for, in the state
+     * `context_json` (a `PreviewContext`) describes: an `ActionPreview` as JSON. Amounts are
+     * decimal strings.
+     * @param {string} request_json
+     * @param {string} context_json
+     * @returns {string}
+     */
+    previewAction(request_json, context_json) {
+        let deferred4_0;
+        let deferred4_1;
+        try {
+            let ptr0, len0, ptr1, len1;
+            try {
+                ptr0 = passStringToWasm0(request_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+                len0 = WASM_VECTOR_LEN;
+                ptr1 = passStringToWasm0(context_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+                len1 = WASM_VECTOR_LEN;
+            } catch (e) {
+                if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+                if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+                throw e;
+            }
+            const ret = wasm.walletkey_previewAction(this.__wbg_ptr, ptr0, len0, ptr1, len1);
+            var ptr3 = ret[0];
+            var len3 = ret[1];
+            if (ret[3]) {
+                ptr3 = 0; len3 = 0;
+                throw takeFromExternrefTable0(ret[2]);
+            }
+            deferred4_0 = ptr3;
+            deferred4_1 = len3;
+            return getStringFromWasm0(ptr3, len3);
+        } finally {
+            wasm.__wbindgen_free(deferred4_0, deferred4_1, 1);
+        }
     }
     /**
      * The public key, `0x` hex.
@@ -117,18 +214,20 @@ export class WalletKey {
         }
     }
     /**
-     * The transfer `request_json` (a `TransferRequest`) asks for, from this key's account,
-     * signed: a `SignedTransfer` as JSON.
+     * The action `request_json` (an `ActionRequest`) asks for, signed by this key alone: a
+     * `SignedAction` as JSON. The key signs as the owner of its own account for the signer
+     * set `owner`, and as the guardian of the request's `sender` for `guardian`, a recovery.
+     * The set `both` needs the guardian's key too ([`Self::co_sign_action`]).
      * @param {string} request_json
      * @returns {string}
      */
-    signTransfer(request_json) {
+    signAction(request_json) {
         let deferred3_0;
         let deferred3_1;
         try {
             const ptr0 = passStringToWasm0(request_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
             const len0 = WASM_VECTOR_LEN;
-            const ret = wasm.walletkey_signTransfer(this.__wbg_ptr, ptr0, len0);
+            const ret = wasm.walletkey_signAction(this.__wbg_ptr, ptr0, len0);
             var ptr2 = ret[0];
             var len2 = ret[1];
             if (ret[3]) {
@@ -182,54 +281,6 @@ export function decodeTransaction(raw_hex) {
 }
 
 /**
- * The cost of the transfer `request_json` asks for from `sender`, an account holding
- * `balance`, where `num_created_records` recipients have no record, in a block at
- * `base_price`: a `TransferPreview` as JSON. Amounts are decimal strings.
- * @param {string} sender
- * @param {string} request_json
- * @param {number} num_created_records
- * @param {string} base_price
- * @param {string} balance
- * @returns {string}
- */
-export function previewTransfer(sender, request_json, num_created_records, base_price, balance) {
-    let deferred7_0;
-    let deferred7_1;
-    try {
-        const val5 = +num_created_records;
-        let ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3;
-        try {
-            ptr0 = passStringToWasm0(sender, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-            len0 = WASM_VECTOR_LEN;
-            ptr1 = passStringToWasm0(request_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-            len1 = WASM_VECTOR_LEN;
-            ptr2 = passStringToWasm0(base_price, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-            len2 = WASM_VECTOR_LEN;
-            ptr3 = passStringToWasm0(balance, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-            len3 = WASM_VECTOR_LEN;
-        } catch (e) {
-            if (ptr3) { wasm.__wbindgen_free(ptr3, len3 * 1, 1); }
-            if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 1, 1); }
-            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
-            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
-            throw e;
-        }
-        const ret = wasm.previewTransfer(ptr0, len0, ptr1, len1, val5, ptr2, len2, ptr3, len3);
-        var ptr6 = ret[0];
-        var len6 = ret[1];
-        if (ret[3]) {
-            ptr6 = 0; len6 = 0;
-            throw takeFromExternrefTable0(ret[2]);
-        }
-        deferred7_0 = ptr6;
-        deferred7_1 = len6;
-        return getStringFromWasm0(ptr6, len6);
-    } finally {
-        wasm.__wbindgen_free(deferred7_0, deferred7_1, 1);
-    }
-}
-
-/**
  * How many bytes a seed of the scheme named `scheme_name` has: what the browser draws for a
  * new account.
  * @param {string} scheme_name
@@ -272,6 +323,12 @@ function __wbg_get_imports() {
 const WalletKeyFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_walletkey_free(ptr, 1));
+
+function _assertClass(instance, klass) {
+    if (!(instance instanceof klass)) {
+        throw new Error(`expected instance of ${klass.name}`);
+    }
+}
 
 function getStringFromWasm0(ptr, len) {
     ptr = ptr >>> 0;

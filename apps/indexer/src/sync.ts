@@ -39,7 +39,7 @@ export async function syncOnce(db: DatabaseSync, node: Node, startHeight = 0): P
     const heights: number[] = [];
     for (let h = top; h > top - BATCH && h >= floor; h--) heights.push(h);
     const answers = await node.batch(
-      heights.map((h): Call => ({ method: "spq_getBlock", params: { block_id: h, bodies: true } })),
+      heights.map((h): Call => ({ method: "spq_getBlock", params: { block_id: h, bodies: true, releases: true } })),
     );
     for (const [i, answer] of answers.entries()) {
       if (answer instanceof RpcError) throw answer;
@@ -72,7 +72,7 @@ export async function syncOnce(db: DatabaseSync, node: Node, startHeight = 0): P
     return dropped;
   });
 
-  await refreshAccounts(db, node, [...touched(db, dropped), ...fetched.flatMap(addressesOf)]);
+  await refreshAccounts(db, node, touched(db, [...dropped, ...fetched.map((b) => b.hash)]));
   const newHead = fetched[0] ?? { hash: tip.hash, height: tip.height };
   return { added: fetched.length, dropped: dropped.length, tip: { hash: newHead.hash, height: newHead.height } };
 }
@@ -97,71 +97,89 @@ function storeBlock(db: DatabaseSync, block: Block) {
     block.tx_list_commitment, block.tx_hashes.length, (BigInt(block.base_price) * BigInt(block.gas)).toString(), now(),
   );
   const insertTx = db.prepare(
-    `INSERT INTO txs (hash, block_hash, position, sender, nonce, price, priority, definition, total_amount, gas, min_gas,
-       fee_burned, fee_priority, height) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO txs (hash, block_hash, position, sender, nonce, price, priority, action, definition, effect,
+       release_time, total_amount, gas, min_gas, fee_burned, fee_priority, height)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   );
   const insertTransfer = db.prepare("INSERT INTO transfers (tx_hash, block_hash, idx, recipient, amount, height) VALUES (?, ?, ?, ?, ?, ?)");
   txs.forEach((t, position) => {
-    const gas = gases?.[position] ?? null;
+    const gas = gases[position];
     const fees = gas === null ? null : feeSplit(gas, t.price, t.priority, block.base_price);
     if (fees === null) priorityTotal = null;
     else if (priorityTotal !== null) priorityTotal += fees.priority;
     const total = t.transfers.reduce((s, x) => s + BigInt(x.amount), 0n);
     insertTx.run(
-      t.hash, block.hash, position, t.sender, t.nonce, t.price, t.priority, t.definition, total.toString(), gas,
-      txGas(t), fees?.burned.toString() ?? null, fees?.priority.toString() ?? null, block.height,
+      t.hash, block.hash, position, t.sender, t.nonce, t.price, t.priority, t.action, t.definition, t.effect,
+      t.release_time, total.toString(), gas, leastGas(block, position), fees?.burned.toString() ?? null, fees?.priority.toString() ?? null, block.height,
     );
     t.transfers.forEach((x, idx) => insertTransfer.run(t.hash, block.hash, idx, x.recipient, x.amount, block.height));
   });
+  const insertRelease = db.prepare("INSERT INTO releases (block_hash, idx, tx_hash, sender, outcome) VALUES (?, ?, ?, ?, ?)");
+  block.releases?.forEach((r, idx) => insertRelease.run(block.hash, idx, r.hash, r.sender, r.outcome));
   if (block.transactions && priorityTotal !== null) {
     db.prepare("UPDATE blocks SET priority_fees = ? WHERE hash = ?").run(String(priorityTotal), block.hash);
   }
 }
 
+/** The least gas the block's transaction at `position` can have used: exact unless it created records or changed a config. */
+function leastGas(block: Block, position: number): number {
+  const t = block.transactions![position];
+  const { owner, guardian } = block.tx_key_hashes[position];
+  return txGas({
+    action: t.action,
+    transfers: t.transfers.length,
+    definitionBytes: t.definition ? (t.definition.length - 2) / 2 : 0,
+    signatures: Number(owner !== null) + Number(guardian !== null),
+    delayed: t.effect === "delayed",
+  });
+}
+
 /**
  * Each transaction's gas, or null where the index cannot tell. The API gives only the block's
  * total; a transaction's gas depends on how many recipients had no record yet (GAS.recordCreate
- * each). The block's gas says how many records it created; we give them to the transactions
- * whose recipients the index has never seen, and only when that is unambiguous.
+ * each), and a config change's on the change, which the API does not show. The block's gas says
+ * how many records it created; we give them to the transactions whose recipients the index has
+ * never seen, and only when that is unambiguous.
  */
-export function txGases(db: DatabaseSync, block: Block): number[] | null {
-  const txs = block.transactions;
-  if (!txs || txs.length === 0) return txs ? [] : null;
-  const least = txs.map((t) => txGas(t));
+export function txGases(db: DatabaseSync, block: Block): (number | null)[] {
+  const txs = block.transactions ?? [];
+  const least = txs.map((_, i) => leastGas(block, i));
   const slack = block.gas - least.reduce((a, b) => a + b, 0);
   if (slack === 0) return least; // no record created: the common case
-  if (slack < 0 || slack % GAS.recordCreate !== 0) return null;
-  const created = slack / GAS.recordCreate;
+  if (slack < 0) return txs.map(() => null);
+  // A delayed transfer pays for its recipients' records at its request, and creates them at its release.
   const seen = db.prepare(
     `SELECT 1 FROM accounts WHERE address = ?1 AND exists_ = 1
      UNION ALL SELECT 1 FROM txs t JOIN blocks b ON b.hash = t.block_hash WHERE b.canonical = 1 AND t.sender = ?1
-     UNION ALL SELECT 1 FROM transfers x JOIN blocks b ON b.hash = x.block_hash WHERE b.canonical = 1 AND x.recipient = ?1
+     UNION ALL SELECT 1 FROM transfers x JOIN txs t ON t.hash = x.tx_hash AND t.block_hash = x.block_hash
+       JOIN blocks b ON b.hash = x.block_hash WHERE b.canonical = 1 AND x.recipient = ?1 AND t.effect = 'paid'
+     UNION ALL SELECT 1 FROM transfers x JOIN releases r ON r.tx_hash = x.tx_hash
+       JOIN blocks b ON b.hash = r.block_hash WHERE b.canonical = 1 AND x.recipient = ?1 AND r.outcome = 'released'
      LIMIT 1`,
   );
   const known = new Set<string>();
   const unseen = txs.map((t) => {
     known.add(t.sender);
-    let n = 0;
-    for (const { recipient } of t.transfers) {
-      if (!known.has(recipient) && !seen.get(recipient)) n++;
-      known.add(recipient);
-    }
+    const recipients = new Set(t.transfers.map((x) => x.recipient));
+    const n = [...recipients].filter((r) => !known.has(r) && !seen.get(r)).length;
+    if (t.effect === "paid") for (const r of recipients) known.add(r);
     return n;
   });
-  const candidates = unseen.flatMap((n, i) => (n > 0 ? [i] : []));
   const total = unseen.reduce((a, b) => a + b, 0);
-  if (total === created) return txs.map((t, i) => txGas(t, unseen[i]));
-  if (candidates.length === 1 && unseen[candidates[0]] >= created) {
-    return least.map((g, i) => (i === candidates[0] ? g + slack : g));
+  const changes = txs.filter((t) => t.action === "change_definition").length;
+  if (changes) {
+    // Only a lone change among transactions that created nothing can be given the rest.
+    const rest = changes === 1 && total === 0 ? slack : null;
+    return txs.map((t, i) => (t.action !== "change_definition" ? (unseen[i] ? null : least[i]) : rest === null ? null : least[i] + rest));
   }
-  return null;
-}
-
-function addressesOf(block: Block): Hex[] {
-  return [
-    block.reward_address,
-    ...(block.transactions ?? []).flatMap((t) => [t.sender, ...t.transfers.map((x) => x.recipient)]),
-  ];
+  if (slack % GAS.recordCreate === 0) {
+    if (total === slack / GAS.recordCreate) return least.map((g, i) => g + unseen[i] * GAS.recordCreate);
+    const candidates = unseen.flatMap((n, i) => (n > 0 ? [i] : []));
+    if (candidates.length === 1 && unseen[candidates[0]] * GAS.recordCreate >= slack) {
+      return least.map((g, i) => (i === candidates[0] ? g + slack : g));
+    }
+  }
+  return txs.map(() => null);
 }
 
 function touched(db: DatabaseSync, blockHashes: Hex[]): Hex[] {
@@ -169,7 +187,9 @@ function touched(db: DatabaseSync, blockHashes: Hex[]): Hex[] {
   const q = db.prepare(
     `SELECT reward_address AS a FROM blocks WHERE hash = ?1
      UNION SELECT sender FROM txs WHERE block_hash = ?1
-     UNION SELECT recipient FROM transfers WHERE block_hash = ?1`,
+     UNION SELECT recipient FROM transfers WHERE block_hash = ?1
+     UNION SELECT sender FROM releases WHERE block_hash = ?1
+     UNION SELECT x.recipient FROM releases r JOIN transfers x ON x.tx_hash = r.tx_hash WHERE r.block_hash = ?1`,
   );
   return blockHashes.flatMap((h) => q.all(h).map((r) => r.a as Hex));
 }

@@ -26,6 +26,11 @@ export function Fee({ value }: { value: string | null }) {
   return value === null ? <span className="note" title="The API gives only the block's gas; this transaction's share could not be derived">n/a</span> : <>{amount(value)}</>;
 }
 
+/** What the indexer knows of a delayed transfer: waiting, released or dropped. */
+export function DelayedPill({ state }: { state: string }) {
+  return <span className={`pill ${{ released: "ok", dropped: "bad" }[state] ?? "warn"}`}>{state}</span>;
+}
+
 export function ReorgTable({ reorgs }: { reorgs: any[] }) {
   if (!reorgs.length) return <p className="note">None since the indexer started.</p>;
   return (
