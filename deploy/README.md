@@ -270,10 +270,14 @@ before doing it.
    ```bash
    docker compose -f deploy/compose.yml --env-file deploy/.env down
    git fetch --tags && git checkout <reviewed tag>
-   # in deploy/.env: the five new SPQ_*_IMAGE lines, SPQ_MINING_AUTH, and the new deploy/images.lock
-   sh deploy/preflight.sh deploy/.env deploy/images.lock      # must end with 0 failed check(s)
-   docker volume rm spq-devnet_producer-0 spq-devnet_producer-1 spq-devnet_api spq-devnet_indexer
-   docker compose -f deploy/compose.yml --env-file deploy/.env up -d
+   ```
+   Now fill in `deploy/.env` (the five new `SPQ_*_IMAGE` lines and `SPQ_MINING_AUTH`) and put the new
+   `deploy/images.lock` in place. Then, as one command, which removes nothing unless preflight ends with 0 failed
+   check(s) (without `deploy/images.lock` when the images come from the registry):
+   ```bash
+   sh deploy/preflight.sh deploy/.env deploy/images.lock \
+     && docker volume rm spq-devnet_producer-0 spq-devnet_producer-1 spq-devnet_api spq-devnet_indexer \
+     && docker compose -f deploy/compose.yml --env-file deploy/.env up -d
    ```
    Removing the volumes is the point of no return: until then, the old tag, `.env` and images bring the old chain
    back as it was. To be able to go back later too, copy the four volumes elsewhere first.

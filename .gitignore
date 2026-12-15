@@ -7,8 +7,7 @@ next-env.d.ts
 apps/wallet/public/signer.wasm
 out/
 apps/*/AGENTS.md
-deploy/.env
-deploy/miner/.env
-deploy/images.lock
-deploy/.env.registry
+deploy/**/.env*
+!deploy/**/.env.example
+deploy/images.lock*
 out/

@@ -12,7 +12,7 @@
     "node": ">=24"
   },
   "scripts": {
-    "test": "npm test --workspaces --if-present",
+    "test": "node --test deploy/guide.test.ts && npm test --workspaces --if-present",
     "e2e": "node --test e2e/devnet.test.ts",
     "typecheck": "tsc -p e2e && tsc -p packages/client && tsc -p packages/wallet-core && tsc -p apps/indexer && tsc -p apps/gateway && npm run typecheck -w apps/explorer && npm run typecheck -w apps/wallet"
   },
