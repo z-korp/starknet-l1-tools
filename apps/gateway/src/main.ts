@@ -1,9 +1,8 @@
-import { createServer } from "node:http";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { SpqClient, TX_FORMAT } from "@zkorp/spq-client";
 import { initSignerSync, fundedKey } from "@zkorp/spq-wallet-core/signer";
-import { createHandler } from "./gateway.ts";
+import { createGatewayServer, createHandler } from "./gateway.ts";
 
 const env = (k: string, d: string) => process.env[k] ?? d;
 const NODE_URL = env("NODE_URL", "http://127.0.0.1:9545/v0");
@@ -48,13 +47,6 @@ const handler = createHandler({
   allowOrigin: env("ALLOW_ORIGIN", "*"),
 }, fetch, Date.now, () => node.tip());
 
-const server = createServer((req, res) => {
-  handler(req, res).catch(() => {
-    if (!res.headersSent) res.writeHead(500).end();
-  });
-});
-server.headersTimeout = 5_000;
-server.requestTimeout = 10_000;
-server.maxConnections = 512;
+const server = createGatewayServer(handler);
 const port = Number(env("PORT", "8080"));
 server.listen(port, () => console.log(`gateway on :${port} -> ${NODE_URL} (network ${net.network_id}, ${funded.size} faucet accounts)`));

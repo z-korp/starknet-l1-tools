@@ -1,12 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createServer, type Server } from "node:http";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import type { AddressInfo } from "node:net";
+import { connect, type AddressInfo } from "node:net";
 import type { NetworkInfo } from "@zkorp/spq-client";
 import { initSignerSync, WalletKey, fundedKey, signTransfer } from "@zkorp/spq-wallet-core/signer";
-import { createHandler, readTransaction, Buckets, type Config } from "./gateway.ts";
+import { createGatewayServer, createHandler, readTransaction, Buckets, type Config } from "./gateway.ts";
 
 initSignerSync({ module: readFileSync(createRequire(import.meta.url).resolve("@zkorp/spq-wallet-core/signer.wasm")) });
 const faucetKey = fundedKey({
@@ -42,7 +41,7 @@ async function start(over: Partial<Config> = {}, answer = async () => new Respon
     ...over,
   };
   const tip = async () => ({ next_base_price: "5" });
-  const server: Server = createServer(createHandler(cfg, fetchImpl, () => clock, tip));
+  const server = createGatewayServer(createHandler(cfg, fetchImpl, () => clock, tip));
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const rpc = (body: unknown, ip = "1.1.1.1", headers: Record<string, string> = {}) =>
@@ -338,4 +337,26 @@ test("a client past its faucet limit takes nothing from the shared budget, and a
   g.tick(30_000);
   assert.equal(await pay("8.8.3.3"), 200); // and may come back as soon as it is not
   g.close();
+});
+
+test("an idle connection stays open longer than the tunnel keeps it, so no request meets a closing one", async () => {
+  const g = await start();
+  const socket = connect(Number(new URL(g.base).port), "127.0.0.1");
+  const ask = () =>
+    new Promise<string>((resolve, reject) => {
+      const closed = () => reject(new Error("the gateway closed the connection"));
+      if (socket.destroyed) return closed();
+      socket.once("data", (d) => resolve(String(d))).once("close", closed);
+      socket.write("GET /health HTTP/1.1\r\nhost: gateway\r\n\r\n");
+    });
+  try {
+    const first = await ask();
+    // Past Node's default (5 s, and 1 s of margin) and past headersTimeout, which must not count idle time.
+    await new Promise((r) => setTimeout(r, 6_500));
+    assert.match(await ask(), /^HTTP\/1\.1 200/);
+    assert.ok(Number(/^keep-alive: timeout=(\d+)/im.exec(first)?.[1]) > 90, "cloudflared's keepAliveTimeout is 90 s");
+  } finally {
+    socket.destroy();
+    g.close();
+  }
 });

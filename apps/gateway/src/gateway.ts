@@ -7,7 +7,7 @@
  * - GET /api/...: a fixed list of read-only indexer routes, for the wallet's history.
  * Anything else is 404. The node's other ports (P2P, metrics) are never reachable from here.
  */
-import type { IncomingMessage, ServerResponse } from "node:http";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type { ReadableStream } from "node:stream/web";
@@ -270,4 +270,20 @@ function readBody(req: IncomingMessage, max: number): Promise<string> {
     req.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
     req.on("error", reject);
   });
+}
+
+/** The HTTP server around `handler`, with its timeouts. */
+export function createGatewayServer(handler: ReturnType<typeof createHandler>): Server {
+  const server = createServer((req, res) => {
+    handler(req, res).catch(() => {
+      if (!res.headersSent) res.writeHead(500).end();
+    });
+  });
+  server.headersTimeout = 5_000;
+  server.requestTimeout = 10_000;
+  // Longer than cloudflared keeps an idle connection (keepAliveTimeout, 90 s by default): with Node's 5 s,
+  // the gateway could close a connection just as the tunnel sent a POST on it, and the visitor got a 502.
+  server.keepAliveTimeout = 95_000;
+  server.maxConnections = 512;
+  return server;
 }
