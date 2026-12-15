@@ -1,7 +1,7 @@
 import { createServer } from "node:http";
 import { SpqClient, TX_FORMAT } from "@zkorp/spq-client";
 import { openDb } from "./db.ts";
-import { syncOnce, ChainMoved } from "./sync.ts";
+import { syncOnce, ChainMoved, BATCH } from "./sync.ts";
 import { route } from "./api.ts";
 
 const RPC_URL = process.env.SPQ_RPC_URL ?? "http://127.0.0.1:9545/v0";
@@ -27,6 +27,7 @@ async function loop() {
       const r = await syncOnce(db, node, START_HEIGHT);
       if (r.dropped) console.log(`reorg: dropped ${r.dropped}, added ${r.added}, tip ${r.tip?.height}`);
       else if (r.added) console.log(`+${r.added} block(s), tip ${r.tip?.height}`);
+      if (r.added >= BATCH) continue; // catching up
     } catch (e) {
       if (!(e instanceof ChainMoved)) console.error("sync:", e instanceof Error ? e.message : e);
     }

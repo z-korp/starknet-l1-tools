@@ -1,5 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
-import { RpcError, type Block, type Call, type Hex, type SpqClient, GAS, txGas, feeSplit } from "@zkorp/spq-client";
+import { RpcError, type Block, type Call, type Hex, type SpqClient, GAS, isTooLarge, txGas, feeSplit } from "@zkorp/spq-client";
 import { tx } from "./db.ts";
 
 export type Node = Pick<SpqClient, "tip" | "batch">;
@@ -13,10 +13,12 @@ export interface SyncResult {
 /** Thrown when the node's chain changed while we read it: the next step starts over. */
 export class ChainMoved extends Error {}
 
-const BATCH = 50;
+/** The most blocks one request asks for, and the most one step reads past the index: what it holds in memory. */
+export const BATCH = 50;
 
 /**
- * One sync step: reads the node's chain down from its tip until it meets a block the index has
+ * One sync step: reads the node's chain down from its tip (or from BATCH blocks past the index,
+ * when that is lower: the next steps catch up) until it meets a block the index has
  * on its canonical chain (or `startHeight` on an empty index), then, in one transaction, takes
  * every indexed block above the fork off the canonical chain and adds the new ones. A reorg is
  * the case where something was taken off; it is recorded in `reorgs`.
@@ -35,12 +37,25 @@ export async function syncOnce(db: DatabaseSync, node: Node, startHeight = 0): P
 
   const fetched: Block[] = []; // descending heights
   let joinedHeight: number | null = null;
-  outer: for (let top = tip.height; top >= floor; top -= BATCH) {
-    const heights: number[] = [];
-    for (let h = top; h > top - BATCH && h >= floor; h--) heights.push(h);
-    const answers = await node.batch(
-      heights.map((h): Call => ({ method: "spq_getBlock", params: { block_id: h, bodies: true, releases: true } })),
-    );
+  let top = Math.min(tip.height, (head?.height ?? floor - 1) + BATCH);
+  // Usually one block is new: ask for the top alone, then for more while the parent is unknown. The
+  // node refuses an answer above its limit: halve the request, and stay there for this step.
+  let size = 1;
+  let most = BATCH;
+  outer: while (top >= floor) {
+    const heights = Array.from({ length: Math.min(size, top - floor + 1) }, (_, i) => top - i);
+    let answers: unknown[];
+    try {
+      answers = await node.batch(
+        heights.map((h): Call => ({ method: "spq_getBlock", params: { block_id: h, bodies: true, releases: true } })),
+      );
+      const tooLarge = answers.find(isTooLarge);
+      if (tooLarge) throw tooLarge;
+    } catch (e) {
+      if (!isTooLarge(e) || heights.length === 1) throw e;
+      size = most = heights.length >> 1;
+      continue;
+    }
     for (const [i, answer] of answers.entries()) {
       if (answer instanceof RpcError) throw answer;
       if (answer === null) throw new ChainMoved(`no block at height ${heights[i]}`);
@@ -53,7 +68,11 @@ export async function syncOnce(db: DatabaseSync, node: Node, startHeight = 0): P
         break outer;
       }
       fetched.push(block);
+      const below = canonicalAt.get(block.height - 1) as { hash: string } | undefined;
+      if (below?.hash === block.parent_hash) break outer; // joined: no need to read the parent again
     }
+    top -= heights.length;
+    size = Math.min(most, size * 2);
   }
   const forkHeight = fetched.length ? fetched.at(-1)!.height - 1 : joinedHeight!;
 
@@ -116,10 +135,22 @@ function storeBlock(db: DatabaseSync, block: Block) {
   });
   const insertRelease = db.prepare("INSERT INTO releases (block_hash, idx, tx_hash, sender, outcome) VALUES (?, ?, ?, ?, ?)");
   block.releases?.forEach((r, idx) => insertRelease.run(block.hash, idx, r.hash, r.sender, r.outcome));
+  // A delayed transfer gives its recipients a record when it is released, not when it is requested.
+  const recipientsOf = db.prepare("SELECT DISTINCT recipient FROM transfers WHERE tx_hash = ?");
+  const paid = new Set(txs.filter((t) => t.effect === "paid").flatMap((t) => t.transfers.map((x) => x.recipient as string)));
+  for (const r of block.releases ?? []) {
+    if (r.outcome === "released") for (const x of recipientsOf.all(r.hash)) paid.add(x.recipient as string);
+  }
+  const hasRecord = db.prepare(RECORD);
+  const insertRecord = db.prepare("INSERT OR IGNORE INTO records (address, block_hash) VALUES (?, ?)");
+  for (const address of paid) if (!hasRecord.get(address)) insertRecord.run(address, block.hash);
   if (block.transactions && priorityTotal !== null) {
     db.prepare("UPDATE blocks SET priority_fees = ? WHERE hash = ?").run(String(priorityTotal), block.hash);
   }
 }
+
+/** Whether a block of the canonical chain gave ?1 a record. */
+const RECORD = `SELECT 1 FROM records r JOIN blocks b ON b.hash = r.block_hash WHERE r.address = ?1 AND b.canonical = 1`;
 
 /** The least gas the block's transaction at `position` can have used: exact unless it created records or changed a config. */
 function leastGas(block: Block, position: number): number {
@@ -148,20 +179,18 @@ export function txGases(db: DatabaseSync, block: Block): (number | null)[] {
   if (slack === 0) return least; // no record created: the common case
   if (slack < 0) return txs.map(() => null);
   // A delayed transfer pays for its recipients' records at its request, and creates them at its release.
+  // An account is read at the node's tip: while catching up, that says nothing about an older block.
   const seen = db.prepare(
-    `SELECT 1 FROM accounts WHERE address = ?1 AND exists_ = 1
+    `SELECT 1 FROM accounts WHERE address = ?1 AND exists_ = 1 AND at_height < ?2
      UNION ALL SELECT 1 FROM txs t JOIN blocks b ON b.hash = t.block_hash WHERE b.canonical = 1 AND t.sender = ?1
-     UNION ALL SELECT 1 FROM transfers x JOIN txs t ON t.hash = x.tx_hash AND t.block_hash = x.block_hash
-       JOIN blocks b ON b.hash = x.block_hash WHERE b.canonical = 1 AND x.recipient = ?1 AND t.effect = 'paid'
-     UNION ALL SELECT 1 FROM transfers x JOIN releases r ON r.tx_hash = x.tx_hash
-       JOIN blocks b ON b.hash = r.block_hash WHERE b.canonical = 1 AND x.recipient = ?1 AND r.outcome = 'released'
+     UNION ALL ${RECORD}
      LIMIT 1`,
   );
   const known = new Set<string>();
   const unseen = txs.map((t) => {
     known.add(t.sender);
     const recipients = new Set(t.transfers.map((x) => x.recipient));
-    const n = [...recipients].filter((r) => !known.has(r) && !seen.get(r)).length;
+    const n = [...recipients].filter((r) => !known.has(r) && !seen.get(r, block.height)).length;
     if (t.effect === "paid") for (const r of recipients) known.add(r);
     return n;
   });

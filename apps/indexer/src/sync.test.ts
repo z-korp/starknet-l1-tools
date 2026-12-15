@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { Block, Call, Hex, TxBody } from "@zkorp/spq-client";
-import { GAS, txGas } from "@zkorp/spq-client";
+import { GAS, RpcError, txGas } from "@zkorp/spq-client";
 import { openDb } from "./db.ts";
 import { syncOnce, type Node } from "./sync.ts";
 import * as q from "./queries.ts";
@@ -183,4 +183,66 @@ test("a config change's gas is the rest of its block when nothing else is unknow
   assert.equal(gas("t2"), 53_176);
   assert.equal(gas("c1"), gasOf(change) + 9_000);
   assert.deepEqual([gas("c2"), gas("t3")], [null, null]); // the change's bytes or a record: never guessed
+});
+
+/** The same node with the real one's bound on an answer: above `maxBytes`, the batch is refused as a whole. */
+function boundedNode(state: { blocks: Block[] }, maxBytes: number) {
+  const fake = fakeNode(state);
+  const asked: number[] = [];
+  const node = { ...fake, batch: async (calls: Call[]) => {
+    if (calls[0].method === "spq_getBlock") asked.push(calls.length);
+    const answers = await fake.batch(calls);
+    if (JSON.stringify(answers).length > maxBytes) throw new RpcError(-32011, "The batch response was too large");
+    return answers;
+  } } as Node;
+  return { node, asked };
+}
+const heavy = (n: number) => chain("a", null, Array.from({ length: n }, (_, i) =>
+  i === 0 ? [] : Array.from({ length: 60 }, (_, k) => tx(`x${i}.${k}`, ALICE, BOB, "1"))));
+
+test("blocks too large for one answer are read in smaller requests", async () => {
+  const db = openDb(":memory:");
+  const blocks = heavy(50);
+  const one = JSON.stringify([blocks[1]]).length;
+  const { node, asked } = boundedNode({ blocks }, 3.5 * one); // three at a time, no more
+  assert.equal((await syncOnce(db, node)).added, 50);
+  assert.equal((q.status(db) as any).head.height, 49);
+  assert.ok(asked.length < 60, `${asked.length} requests`);
+  // A block no request can return is an error, not an endless loop.
+  await assert.rejects(syncOnce(openDb(":memory:"), boundedNode({ blocks }, one / 2).node), /too large/);
+});
+
+test("one new block is read alone, and a long backlog in bounded steps", async () => {
+  const db = openDb(":memory:");
+  const blocks = heavy(121);
+  const state = { blocks };
+  const { node, asked } = boundedNode(state, Infinity);
+  assert.deepEqual([(await syncOnce(db, node)).added, (await syncOnce(db, node)).added, (await syncOnce(db, node)).added], [50, 50, 21]);
+  asked.length = 0;
+  state.blocks = [...blocks, ...chain("a", blocks[120], [[]])];
+  assert.equal((await syncOnce(db, node)).added, 1);
+  assert.deepEqual(asked, [1]);
+  assert.equal(q.reorgs(db, 10).length, 0);
+});
+
+test("a recipient's record follows the branch that created it", async () => {
+  const db = openDb(":memory:");
+  const CAROL = h("carol");
+  // Its record comes from a release, on branch a only; nothing is known of CAROL from the node's accounts.
+  const base = chain("a", null, [[], [delayed("d1", ALICE, CAROL, "5")]]);
+  base[1].gas += GAS.recordCreate;
+  const a = chain("a", base[1], [[], [tx("t1", ALICE, CAROL, "1"), tx("t2", ALICE, h("dave"), "1")]]);
+  a[0].releases = [{ hash: h("d1"), sender: ALICE, outcome: "released", reason: null, release_time: null }];
+  a[1].gas += GAS.recordCreate; // DAVE's
+  const state = { blocks: [...base, ...a] };
+  const fake = fakeNode(state);
+  const node = { ...fake, batch: async (calls: Call[]) => calls[0].method === "spq_getAccount" ? calls.map(() => null) : fake.batch(calls) } as Node;
+  await syncOnce(db, node);
+  const gas = (tag: string) => (q.transaction(db, h(tag)) as any).gas;
+  assert.deepEqual([gas("t1"), gas("t2")], [53_176, 73_176]);
+  const b = chain("b", base[1], [[], [tx("t3", ALICE, CAROL, "1"), tx("t4", ALICE, BOB, "1")], []]);
+  b[1].gas += 2 * GAS.recordCreate;
+  state.blocks = [...base, ...b];
+  await syncOnce(db, node);
+  assert.deepEqual([gas("t3"), gas("t4")], [73_176, 73_176]);
 });

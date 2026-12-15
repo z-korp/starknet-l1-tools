@@ -66,6 +66,14 @@ CREATE TABLE IF NOT EXISTS releases (
 );
 CREATE INDEX IF NOT EXISTS releases_tx ON releases(tx_hash);
 
+-- The blocks that gave an address its first record on their branch: whether a recipient was already
+-- known is one lookup here, however many transfers it has received or has waiting.
+CREATE TABLE IF NOT EXISTS records (
+  address TEXT NOT NULL,
+  block_hash TEXT NOT NULL REFERENCES blocks(hash),
+  PRIMARY KEY (address, block_hash)
+) WITHOUT ROWID;
+
 CREATE TABLE IF NOT EXISTS accounts (
   address TEXT PRIMARY KEY,
   exists_ INTEGER NOT NULL,
@@ -93,11 +101,11 @@ CREATE INDEX IF NOT EXISTS transfers_recipient_height ON transfers(recipient, he
 export function openDb(path: string): DatabaseSync {
   const db = new DatabaseSync(path);
   db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
-  // An index of the "transfer" format holds another chain: upstream's node starts over from genesis too.
-  const cols = db.prepare("PRAGMA table_info(txs)").all().map((c) => c.name);
-  if (cols.length && !cols.includes("action")) {
+  // The index can always be rebuilt from the node, so an older layout is not migrated.
+  const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((t) => t.name);
+  if (tables.includes("txs") && !tables.includes("records")) {
     db.close();
-    throw new Error(`${path} was written by an older version, for a chain that no longer runs: remove it to index the new one`);
+    throw new Error(`${path} was written by an older version: remove it to index the chain again`);
   }
   db.exec(SCHEMA);
   return db;

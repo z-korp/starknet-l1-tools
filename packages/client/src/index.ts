@@ -233,6 +233,9 @@ export interface Methods {
 export type Method = keyof Methods;
 export type Call<M extends Method = Method> = { method: M; params?: Methods[M]["params"] };
 
+/** The node refused to answer because the response, a call's or the whole batch's, is above its limit (4 MiB). */
+export const isTooLarge = (e: unknown): e is RpcError => e instanceof RpcError && (e.code === -32008 || e.code === -32011);
+
 /** The node's limit on calls in one batch. */
 export const MAX_BATCH = 50;
 
@@ -256,7 +259,7 @@ export class SpqClient {
 
   /**
    * Sends `calls` in batches of at most MAX_BATCH and returns, in order, each result or its
-   * RpcError. A transport failure throws.
+   * RpcError. A transport failure throws, and so does a batch the node refuses as a whole.
    */
   async batch(calls: Call[]): Promise<unknown[]> {
     const out: unknown[] = [];
@@ -289,6 +292,10 @@ export class SpqClient {
       throw new RpcError(code, message, undefined, Number.isFinite(retry) && retry >= 0 ? retry : undefined);
     }
     const answer: unknown = await response.json();
+    const refused = (answer as { id?: unknown; error?: { code: number; message: string; data?: unknown } } | null) ?? {};
+    if (!Array.isArray(answer) && refused.error && refused.id == null) {
+      throw new RpcError(refused.error.code, refused.error.message, refused.error.data);
+    }
     const items = (Array.isArray(answer) ? answer : [answer]) as Array<Record<string, any>>;
     const byId = new Map(items.filter((i) => i && i.id != null).map((i) => [i.id, i]));
     return requests.map((r) => {

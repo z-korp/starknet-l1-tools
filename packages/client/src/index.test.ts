@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { SpqClient, RpcError, MAX_BATCH, txGas, feeSplit, idleAccount, type Hex } from "./index.ts";
+import { SpqClient, RpcError, MAX_BATCH, isTooLarge, txGas, feeSplit, idleAccount, type Hex } from "./index.ts";
 
 function fakeNode(handler: (req: any) => any) {
   const bodies: any[] = [];
@@ -76,4 +76,10 @@ test("txGas follows the node's schedule", () => {
 test("feeSplit caps the priority at price minus base", () => {
   assert.deepEqual(feeSplit(10, "7", "5", "4"), { burned: 40n, priority: 30n });
   assert.deepEqual(feeSplit(10, "20", "5", "4"), { burned: 40n, priority: 50n });
+});
+
+test("a batch the node refuses as a whole throws the node's error", async () => {
+  const refusal = { jsonrpc: "2.0", id: null, error: { code: -32011, message: "The batch response was too large" } };
+  const client = new SpqClient("http://node/v0", { fetch: (async () => new Response(JSON.stringify(refusal))) as typeof fetch });
+  await assert.rejects(client.batch([{ method: "spq_getTip" }]), (e: unknown) => isTooLarge(e) && e.message === refusal.error.message);
 });

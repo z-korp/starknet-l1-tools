@@ -2,21 +2,23 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { rmSync } from "node:fs";
+import type { Block, Call, Hex, TxBody } from "@zkorp/spq-client";
 import { openDb, tx } from "./db.ts";
+import { syncOnce, type Node } from "./sync.ts";
 import * as q from "./queries.ts";
 
 const h = (tag: string, n: number) => "0x" + tag + n.toString(16).padStart(64 - tag.length, "0");
 const VICTIM = h("aa", 1);
 
-/** `n` canonical blocks, each with one transaction of 16 transfers to VICTIM. */
-function fill(db: DatabaseSync, n: number) {
+/** `n` canonical blocks, each with one transaction of 16 transfers to VICTIM, paid at once or still waiting. */
+function fill(db: DatabaseSync, n: number, effect = "paid") {
   const block = db.prepare(
     `INSERT INTO blocks (hash, height, parent_hash, timestamp, gas, base_price, reward_address, tx_list_commitment,
       tx_count, burned, priority_fees, canonical, seen_at) VALUES (?, ?, ?, ?, 0, '1', ?, ?, 1, '0', '0', 1, 0)`,
   );
   const txr = db.prepare(
-    `INSERT INTO txs (hash, block_hash, position, sender, nonce, price, priority, action, definition, total_amount, gas, min_gas,
-      fee_burned, fee_priority, height) VALUES (?, ?, 0, ?, 0, '1', '1', 'transfers', NULL, '16', 0, 0, NULL, NULL, ?)`,
+    `INSERT INTO txs (hash, block_hash, position, sender, nonce, price, priority, action, effect, total_amount, gas, min_gas,
+      fee_burned, fee_priority, height) VALUES (?, ?, 0, ?, 0, '1', '1', 'transfers', '${effect}', '16', 0, 0, NULL, NULL, ?)`,
   );
   const tr = db.prepare("INSERT INTO transfers (tx_hash, block_hash, idx, recipient, amount, height) VALUES (?, ?, ?, ?, '1', ?)");
   tx(db, () => {
@@ -64,4 +66,27 @@ test("an index of the older transaction format is refused, not mixed with the ne
   old.close();
   assert.throws(() => openDb(path), /older version.*remove it/);
   rmSync(path, { force: true }); // closed by openDb: Windows would refuse otherwise
+});
+
+test("storing a block costs the block, not what its recipients have waiting", async () => {
+  const db = openDb(":memory:");
+  fill(db, 20_000, "delayed"); // all to one address that has no record yet
+  const transfers = Array.from({ length: 16 }, () => ({ recipient: VICTIM as Hex, amount: "1" }));
+  const txs = Array.from({ length: 5 }, (_, i): TxBody => ({
+    hash: h("f", i) as Hex, sender: h("ee", i) as Hex, nonce: 1, price: "1", priority: "0", action: "transfers", transfers,
+    definition: null, effect: "delayed", release_time: 1,
+  }));
+  const top: Block = {
+    hash: h("b", 20_000) as Hex, height: 20_000, parent_hash: h("b", 19_999) as Hex, timestamp: 20_000, gas: 1_000_000, base_price: "1",
+    reward_address: h("cc", 0) as Hex, tx_list_commitment: h("dd", 0) as Hex, release_commitment: h("dd", 0) as Hex, tx_hashes: txs.map((t) => t.hash),
+    tx_key_hashes: txs.map(() => ({ owner: h("aa", 2) as Hex, guardian: null })), transactions: txs, releases: [],
+  };
+  const node = {
+    tip: async () => ({ hash: top.hash, height: top.height, timestamp: 0, next_base_price: "1" }),
+    batch: async (calls: Call[]) => calls.map((c) => (c.method === "spq_getBlock" ? top : null)),
+  } as unknown as Node;
+  const t0 = performance.now();
+  assert.equal((await syncOnce(db, node)).added, 1);
+  const ms = performance.now() - t0;
+  assert.ok(ms < 100, `one block took ${ms.toFixed(1)} ms`);
 });
