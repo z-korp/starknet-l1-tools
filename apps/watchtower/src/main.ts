@@ -66,6 +66,7 @@ let gaveUpAt = 0;
 async function newRecipientsOf(hash: Hex): Promise<string[] | null> {
   try {
     const r = await fetch(`${INDEXER}/api/new-recipients/${hash}`, { signal: AbortSignal.timeout(10_000) });
+    if (r.status === 404) gaveUpAt = 0; // it answers, and is only behind: worth the whole wait again
     if (!r.ok) throw new Error(`the indexer does not have ${hash} yet (HTTP ${r.status})`);
     const list = (await r.json()) as string[];
     silentSince = null;

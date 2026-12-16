@@ -97,6 +97,15 @@ test("while the indexer is away, only the first transfer waits for it", async ()
   assert.ok(at[4] - at[0] < 2000, `${at[4] - at[0]} ms`);
 });
 
+test("an indexer that is back, but a block behind, is waited for", async () => {
+  let behind = 3;
+  const indexer = (hash: string) => (hash === h(0xf00) ? 500 : behind-- > 0 ? 404 : 200);
+  const { out } = await run([], (out) => out.includes("WOULD RAISE"), { transfers: 2, indexer, env: { INDEXER_WAIT_SECS: "2" } });
+  assert.match(out, new RegExp(`${h(0xf00)} .*without the new-recipient rule`));
+  assert.match(out, new RegExp(`${h(0xf01)} .*rule new-recipient `));
+  assert.doesNotMatch(out, new RegExp(`${h(0xf01)} .*without`));
+});
+
 test("a transfer that waits long enough by itself is not followed", async () => {
   const { out, followed } = await run([], (out) => out.includes("NO ALERT"), { delay: 172_800 });
   assert.match(out, /SUSPICIOUS .*rule large-amount/);
