@@ -341,15 +341,21 @@ sh deploy/preflight.sh deploy/.env deploy/images.lock \
 ```
 
 If it stops **after** the volume is removed (`up -d` failed), do not run it again as it is: it would stop at `docker
-volume rm`, as the volume is gone. Fix the cause and run its last line alone, `docker compose ... up -d`.
+volume rm`, as the volume is gone. Fix the cause, then remove what the failed start left half made and start it:
+```bash
+docker compose -f deploy/compose.yml --env-file deploy/.env rm -sf indexer watchtower gateway explorer wallet
+docker compose -f deploy/compose.yml --env-file deploy/.env up -d
+```
+`up -d` alone is not enough: it can leave the new gateway and wallet `Created`, not started.
 
 **Expect** blocks to go on throughout, the RPC (so the wallet's and the explorer's data) to be away for 2 to 3 minutes,
 the time the new gateway takes to start at 0.10 CPU, and the explorer's and wallet's pages for about 15 seconds. Measured
-locally with these limits, on a chain of 800 nearly empty blocks, read again in seconds; a longer or busier chain takes
-longer, and the explorer's lists stay incomplete meanwhile. Announce 10 minutes.
+locally with these limits; a chain of 460 blocks and 4,500 payments of 16 transfers each was read again in 30 seconds. A
+longer or busier chain takes longer, and the explorer's lists stay incomplete meanwhile. Announce 10 minutes.
 
 **Check:**
-- `docker compose ... ps`: the producers and `api` were not recreated, and `watchtower` becomes `healthy`;
+- `docker compose ... ps -a`: every service is `Up` (none `Created`), the producers and `api` were not recreated, and
+  `watchtower` becomes `healthy`;
 - the explorer's height continues from where it was, and its indexer catches up with it;
 - `docker compose ... logs watchtower` starts with `DRY RUN: nothing is sent`;
 - `/health` answers, and the wallet sends a transfer.
@@ -361,6 +367,11 @@ docker compose -f deploy/compose.yml --env-file deploy/.env rm -sf indexer
 docker volume rm spq-devnet_indexer
 docker compose -f deploy/compose.yml --env-file deploy/.env up -d --remove-orphans     # stops the watchtower
 ```
+If this `up -d` fails, fix the cause, run `rm -sf indexer gateway explorer wallet` (the old tag knows no `watchtower`), then
+the same `up -d` line again.
+
+The old indexer reads a busy chain again much more slowly, each block costing more than the last: nearly 4 minutes for
+710 blocks and the same payments. Until it is done, the explorer and `/api/status` time out on and off.
 
 ## The miner
 
