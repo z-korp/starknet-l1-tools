@@ -367,8 +367,8 @@ docker compose -f deploy/compose.yml --env-file deploy/.env rm -sf indexer
 docker volume rm spq-devnet_indexer
 docker compose -f deploy/compose.yml --env-file deploy/.env up -d --remove-orphans     # stops the watchtower
 ```
-If this `up -d` fails, fix the cause, run `rm -sf indexer gateway explorer wallet` (the old tag knows no `watchtower`), then
-the same `up -d` line again.
+If this `up -d` fails, fix the cause, run `docker compose ... rm -sf indexer gateway explorer wallet` (the old tag knows no
+`watchtower`), then the same `up -d` line again.
 
 The old indexer reads a busy chain again much more slowly, each block costing more than the last: nearly 4 minutes for
 710 blocks and the same payments. Until it is done, the explorer and `/api/status` time out on and off.
