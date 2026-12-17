@@ -14,7 +14,7 @@ export interface TipRef {
 }
 
 /** The transaction format this client reads: the account design (`spq_getNetwork.tx_format`). */
-export const TX_FORMAT = "action";
+export const TX_FORMAT = "action_v1";
 
 /** What the rules of delays, alerts and config changes read. Times in seconds. */
 export interface DelayParams {
@@ -36,10 +36,14 @@ export interface NetworkInfo {
   api_version: string;
   network_id: number;
   genesis_hash: Hex;
+  /** The signature schemes the network accepts, in tag order, at least one. */
+  schemes: string[];
+  /** The first of `schemes`. */
   scheme: string;
   tx_format: string;
   block_interval_secs: number;
   max_future_timestamp_secs: number;
+  /** Of all the schemes together, which take them in turn (wallet-core `fundedKey`). */
   funded_accounts: number;
   node_commit: string | null;
   delay_params: DelayParams;
@@ -97,8 +101,8 @@ export interface Account {
   exists: boolean;
   balance: Decimal;
   nonce: number;
-  /** `null` for an account that has not sent its first transaction, which declares it. */
-  config: AccountConfig | null;
+  /** Never absent: an account that changed nothing, or was never seen, has the one key whose hash is its address. */
+  config: AccountConfig;
   pool_tx: Hex | null;
   alert: Alert | null;
 }
@@ -134,8 +138,6 @@ export interface TxBody {
   priority: Decimal;
   action: "transfers" | "change_definition" | "alert";
   transfers: Transfer[];
-  /** The definition an account's first transaction declares, encoded. */
-  definition: Hex | null;
   /** What the block did with a transfer; `null` for another action or off the current chain. */
   effect: "paid" | "delayed" | null;
   release_time: number | null;
@@ -352,19 +354,15 @@ export const GAS = {
   balanceChange: 500,
   bodyByte: 16,
   recordCreate: 20_000,
-  definitionByte: 64,
   delayedRow: 20_000,
-  /** The body without its declaration and its action's payload. */
-  minBodyBytes: 84,
-  saltBytes: 32,
+  /** The body without its action's payload. */
+  minBodyBytes: 83,
   transferBytes: 48,
 } as const;
 
 export interface GasInputs {
   action: TxBody["action"];
   transfers: number;
-  /** Length of the definition an account's first transaction declares; 0 for a later one. */
-  definitionBytes: number;
   /** One, or two when the guardian signs too. */
   signatures: number;
   delayed: boolean;
@@ -376,13 +374,11 @@ export interface GasInputs {
  * the change, whose bytes and resulting definition are charged too.
  */
 export function txGas(tx: GasInputs, createdRecords = 0): number {
-  const declarationBytes = tx.definitionBytes && tx.definitionBytes + GAS.saltBytes;
   const payloadBytes = { transfers: 4 + tx.transfers * GAS.transferBytes, change_definition: 7, alert: 1 }[tx.action];
   return (
     tx.signatures * GAS.signature +
     (1 + tx.transfers) * GAS.balanceChange +
-    (GAS.minBodyBytes + declarationBytes + payloadBytes) * GAS.bodyByte +
-    tx.definitionBytes * GAS.definitionByte +
+    (GAS.minBodyBytes + payloadBytes) * GAS.bodyByte +
     (tx.delayed ? GAS.delayedRow : 0) +
     createdRecords * GAS.recordCreate
   );

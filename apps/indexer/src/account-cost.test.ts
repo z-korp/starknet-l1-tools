@@ -61,10 +61,12 @@ test("regression: an account's page costs the page, not the account's history", 
 
 test("an index of an older layout is refused, not mixed with the new one", () => {
   const path = `${process.env.TEMP ?? "/tmp"}/idx-old-${process.pid}.db`;
-  for (const missing of ["watched", "paid"]) {
+  for (const missing of ["watched", "paid", "nothing"]) {
     openDb(path).close();
     const old = new DatabaseSync(path);
-    old.exec(`DROP TABLE paid; ${missing === "watched" ? "DROP TABLE watched" : ""}`);
+    // The last one had every table, and what each transaction declared.
+    if (missing === "nothing") old.exec("ALTER TABLE txs ADD COLUMN definition TEXT");
+    else old.exec(`DROP TABLE paid; ${missing === "watched" ? "DROP TABLE watched" : ""}`);
     old.close();
     assert.throws(() => openDb(path), /older version.*remove it/, missing);
     rmSync(path, { force: true }); // closed by openDb: Windows would refuse otherwise
@@ -99,7 +101,7 @@ test("storing a block costs the block, not what its recipients have waiting", as
   const transfers = Array.from({ length: 16 }, () => ({ recipient: VICTIM as Hex, amount: "1" }));
   const txs = Array.from({ length: 5 }, (_, i): TxBody => ({
     hash: h("f", i) as Hex, sender: h("ee", i) as Hex, nonce: 1, price: "1", priority: "0", action: "transfers", transfers,
-    definition: null, effect: "delayed", release_time: 1,
+    effect: "delayed", release_time: 1,
   }));
   const top: Block = {
     hash: h("b", 20_000) as Hex, height: 20_000, parent_hash: h("b", 19_999) as Hex, timestamp: 20_000, gas: 1_000_000, base_price: "1",

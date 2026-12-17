@@ -55,7 +55,6 @@ export default async function TxPage({ params }: { params: Promise<{ hash: strin
               <dt>Gas</dt><dd>{t.gas === null ? <>n/a <span className="note">(at least {amount(String(t.min_gas))})</span></> : amount(String(t.gas))}</dd>
               <dt>Fee burned</dt><dd><Fee value={t.fee_burned} /></dd>
               <dt>Priority fee (producer)</dt><dd><Fee value={t.fee_priority} /></dd>
-              <dt>Account declared</dt><dd className={t.definition ? "mono" : undefined}>{t.definition ?? "no (not the account's first transaction)"}</dd>
               <dt>Execution</dt><dd><Execution t={t} s={status} /></dd>
               {t.alerts.length > 0 && (
                 <>

@@ -28,8 +28,6 @@ export interface SignedTransfer {
 export interface TransferPreview {
   waits: boolean;
   bodyBytes: number;
-  /** What declaring the account adds, in its first transaction only. */
-  declarationGas: number | null;
   gas: number;
   totalAmount: string;
   maxFee: string;
@@ -49,15 +47,17 @@ export interface TransactionView {
   signerSet: "owner" | "both" | "guardian";
   action: "transfers" | "change_definition" | "alert";
   transfers: { recipient: string; amount: string }[];
-  declaration: { address: string; declarationBytes: number } | null;
   signaturesVerify: boolean;
 }
 
-/** The key of funded account `index` of a devnet. Its public seed makes it a faucet, not a secret. */
+/**
+ * The key of funded account `index` of a devnet. Its public seed makes it a faucet, not a secret. A network's
+ * schemes take the indices in turn: with k of them, `index` is account ⌊index / k⌋ of scheme index mod k.
+ */
 export function fundedKey(net: NetworkInfo, index: number): WalletKey {
   const d = net.delay_params;
   return WalletKey.funded(
-    BigInt(net.network_id), index, net.scheme,
+    BigInt(net.network_id), Math.floor(index / net.schemes.length), net.schemes[index % net.schemes.length],
     BigInt(net.block_interval_secs), BigInt(d.min_transfer_delay_seconds), BigInt(d.max_transfer_delay_seconds),
   );
 }

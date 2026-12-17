@@ -86,7 +86,7 @@ async function newRecipientsOf(hash: Hex): Promise<string[] | null> {
 async function read(tx: TxBody, at: number) {
   if (tx.effect !== "delayed" || seen.has(tx.hash)) return;
   const sender = await node.account(tx.sender);
-  if (!sender.config?.in_force.watchtowers.includes(me)) return;
+  if (!sender.config.in_force.watchtowers.includes(me)) return;
   const s = await node.transactionStatus(tx.hash);
   if (s.status !== "included") return; // a reorg under way: read again with the new blocks
   // Read back, and settled since: it only counts for a burst.

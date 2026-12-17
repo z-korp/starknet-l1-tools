@@ -6,7 +6,6 @@ import { amount, ago, duration, utc } from "@/lib/format";
 import { AddrLink, DelayedPill, Fee, TxLink } from "../../ui";
 
 function Config({ config }: { config: Account["config"] }) {
-  if (!config) return <p className="note">None yet: an account declares its config in its first transaction.</p>;
   const c: Definition = config.in_force;
   const p = config.pending_change;
   return (
@@ -49,7 +48,8 @@ function Alerts({ own, watchtowers, now }: { own: Account["alert"]; watchtowers:
 /** The accounts among `listed` whose config in force names `watchtower`, read from the node. */
 async function namedBy(watchtower: Hex, listed: Hex[]): Promise<Hex[]> {
   const accounts = await node.batch(listed.map((address) => ({ method: "spq_getAccount", params: { address } })));
-  return listed.filter((_, i) => (accounts[i] as Account).config?.in_force.watchtowers.includes(watchtower));
+  // A failed read is an RpcError: no config.
+  return listed.filter((_, i) => (accounts[i] as Partial<Account>).config?.in_force.watchtowers.includes(watchtower));
 }
 
 export default async function AccountPage({

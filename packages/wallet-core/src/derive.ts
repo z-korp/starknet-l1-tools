@@ -1,6 +1,7 @@
-import { validateMnemonic } from "@scure/bip39";
+import { mnemonicToSeedWebcrypto, validateMnemonic } from "@scure/bip39";
 import { wordlist } from "@scure/bip39/wordlists/english.js";
-import { sha256 } from "@noble/hashes/sha2.js";
+import { hmac } from "@noble/hashes/hmac.js";
+import { sha256, sha512 } from "@noble/hashes/sha2.js";
 import { toHex } from "./hex.ts";
 
 /**
@@ -62,33 +63,37 @@ export function checkMnemonic(phrase: string): string | Error {
 }
 
 export interface KeyPath {
-  /** The network's genesis hash (spq_getNetwork), so each network gets its own key. */
-  genesisHash: string;
   /** The signature scheme's name (spq_getNetwork), so two schemes never share a seed. */
   scheme: string;
-  /** Account index under the phrase. */
+  /** Account index under the phrase and the scheme, from 0 to 2^31 - 1. */
   index: number;
 }
 
-/** The salt that names what a seed is for. Changing it changes every address: it is versioned. */
-export const DERIVATION_SALT = "zkorp/spq/seed/v0";
-/** SLH-DSA-*-128s seeds are 48 bytes (three n=16 values). */
+/** SLH-DSA-*-128 seeds are 48 bytes (three n=16 values). */
 export const SEED_BYTES = 48;
 
+const ascii = (s: string) => new TextEncoder().encode(s);
+
 /**
- * The signer seed (0x + 96 hex) for `path`: HKDF-SHA-256 over the phrase's 32 bytes of entropy.
- * The info names the genesis hash, so each network gets its own key (keys are kept separate per network).
- * shortcut: zKorp's own scheme, not a community standard; switch if StarkWare publishes one.
+ * The signer seed (0x + 96 hex) of an account of the 64-byte BIP-39 seed `bip39Seed`, as upstream's
+ * docs/WALLET_KEY_DERIVATION.md defines it: the key of the SLIP-0021 node
+ * m/"Starknet L1 account"/<scheme>/u32be(index), then HMAC-SHA512 of "<scheme> keygen" under it.
+ * Every Starknet L1 wallet derives the same one, and no network is in it. It must not change.
  */
+export function accountSeed(bip39Seed: Uint8Array, { scheme, index }: KeyPath): string {
+  if (bip39Seed.length !== 64) throw new Error("a BIP-39 seed is 64 bytes");
+  if (!Number.isInteger(index) || index < 0 || index > 0x7fff_ffff) throw new Error("account index: from 0 to 2^31 - 1");
+  const indexLabel = new Uint8Array(4);
+  new DataView(indexLabel.buffer).setUint32(0, index);
+  let node = hmac(sha512, ascii("Symmetric key seed"), bip39Seed);
+  for (const label of [ascii("Starknet L1 account"), ascii(scheme), indexLabel]) {
+    node = hmac(sha512, node.subarray(0, 32), new Uint8Array([0, ...label]));
+  }
+  return toHex(hmac(sha512, node.subarray(32), ascii(`${scheme} keygen`)).subarray(0, SEED_BYTES));
+}
+
+/** The signer seed of `path` under a devnet phrase, without a passphrase. */
 export async function deriveSeed(mnemonic: string, path: KeyPath): Promise<string> {
-  const entropy = decode(mnemonic.split(" "));
-  if (!entropy) throw new Error("not a devnet phrase");
-  const ikm = await crypto.subtle.importKey("raw", entropy as BufferSource, "HKDF", false, ["deriveBits"]);
-  const info = new TextEncoder().encode(`${path.genesisHash.toLowerCase()}/${path.scheme}/${path.index}`);
-  const bits = await crypto.subtle.deriveBits(
-    { name: "HKDF", hash: "SHA-256", salt: new TextEncoder().encode(DERIVATION_SALT), info },
-    ikm,
-    SEED_BYTES * 8,
-  );
-  return toHex(new Uint8Array(bits));
+  if (!decode(mnemonic.split(" "))) throw new Error("not a devnet phrase");
+  return accountSeed(await mnemonicToSeedWebcrypto(mnemonic), path);
 }

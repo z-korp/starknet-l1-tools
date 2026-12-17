@@ -13,6 +13,7 @@ export const walletkey_guardian: (a: number) => [number, number];
 export const walletkey_previewAction: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
 export const walletkey_publicKey: (a: number) => [number, number];
 export const walletkey_scheme: (a: number) => [number, number];
+export const walletkey_setupChange: (a: number) => [number, number, number, number];
 export const walletkey_signAction: (a: number, b: number, c: number) => [number, number, number, number];
 export const __wbindgen_externrefs: WebAssembly.Table;
 export const __wbindgen_malloc: (a: number, b: number) => number;

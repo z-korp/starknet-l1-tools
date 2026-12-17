@@ -23,7 +23,7 @@ async function NetworkBanner() {
   return (
     <div className="network">
       <span>network <b>{net.network_id}</b></span>
-      <span>scheme <b>{net.scheme}</b></span>
+      <span>{net.schemes.length > 1 ? "schemes" : "scheme"} <b>{net.schemes.join(", ")}</b></span>
       <span>height <b>{tip.height}</b> <span title="tip timestamp">({ago(tip.timestamp)})</span></span>
       {/* The API does not expose the proven height (only the node's Prometheus metric spq_proven_height). */}
       <span title="Not in the JSON-RPC API: only the node's spq_proven_height metric has it">proven <b>n/a</b></span>

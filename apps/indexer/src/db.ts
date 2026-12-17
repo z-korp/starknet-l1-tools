@@ -33,7 +33,6 @@ CREATE TABLE IF NOT EXISTS txs (
   price TEXT NOT NULL,
   priority TEXT NOT NULL,
   action TEXT NOT NULL,
-  definition TEXT,
   effect TEXT,
   release_time INTEGER,
   total_amount TEXT NOT NULL,
@@ -129,7 +128,8 @@ export function openDb(path: string): DatabaseSync {
   db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
   // The index can always be rebuilt from the node, so an older layout is not migrated.
   const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((t) => t.name);
-  if (tables.includes("txs") && !tables.includes("paid")) {
+  const declares = db.prepare("SELECT 1 FROM pragma_table_info('txs') WHERE name = 'definition'").get();
+  if (tables.includes("txs") && (!tables.includes("paid") || declares)) {
     db.close();
     throw new Error(`${path} was written by an older version: remove it to index the chain again`);
   }

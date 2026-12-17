@@ -70,10 +70,10 @@ export function Wallet() {
     };
   }, [address, lock]);
 
-  /** Derives this network's key from the phrase and hands only the seed to the worker. */
+  /** Derives the key of the network's scheme from the phrase and hands only the seed to the worker. */
   const unlockWith = async (mnemonic: string) => {
     if (!net) throw new Error("unknown network");
-    const seed = await deriveSeed(mnemonic, { genesisHash: net.genesis_hash, scheme: net.scheme, index: 0 });
+    const seed = await deriveSeed(mnemonic, { scheme: net.scheme, index: 0 });
     const s = new Signer();
     const { address } = await s.call<{ address: Hex }>({ op: "load", scheme: net.scheme, seed });
     signer.current = s;
@@ -140,7 +140,7 @@ function Onboard({ onDone }: { onDone: (file: VaultFile, mnemonic: string) => Pr
       </div>
       {mode === "create" ? (
         <>
-          <p>Write these 24 words down, in order. They are the only backup of your devnet accounts. They are not a standard BIP-39 phrase: they work in this devnet wallet only.</p>
+          <p>Write these 24 words down, in order. They are the only backup of your devnet accounts. They are not a standard BIP-39 phrase: keep them for this devnet wallet.</p>
           <ol className="words">{phrase.split(" ").map((w, i) => <li key={i}>{w}</li>)}</ol>
           <label><input type="checkbox" checked={saved} onChange={(e) => setSaved(e.target.checked)} /> I have written the phrase down</label>
         </>
@@ -229,7 +229,7 @@ function Account({ net, address, signer }: { net: NetworkInfo; address: Hex; sig
     try {
       // An account pays one transaction per block: pay from the first of the last few funded
       // accounts with nothing in the pool, so that visitors in the same block do not collide.
-      // Those of odd index have a guardian and a delay, and the watchtowers are left to alerts.
+      // Those of odd index may have a guardian and a delay, and the watchtowers are left to alerts.
       const last = Number(process.env.NEXT_PUBLIC_FAUCET_INDEX ?? (net.funded_accounts - 1));
       const { watchtowers } = net.delay_params;
       const even = Array.from({ length: FAUCET_PAYERS + watchtowers.length }, (_, i) => last - (last % 2) - 2 * i).filter((i) => i >= 0);
@@ -380,7 +380,7 @@ function Send({ net, address, signer, acc, tip, onSent }: { net: NetworkInfo; ad
       {!pv ? <button onClick={doPreview} disabled={!acc}>Preview fees</button> : (
         <>
           <dl className="kv">
-            <dt>Gas</dt><dd>{fmt(String(pv.gas))}{pv.declarationGas !== null && <span className="note"> of which {fmt(String(pv.declarationGas))} to declare the account, in its first transaction only</span>}</dd>
+            <dt>Gas</dt><dd>{fmt(String(pv.gas))}</dd>
             <dt>Current base price</dt><dd>{fmt(tip?.next_base_price ?? "")}</dd>
             <dt>Fee at the base price</dt><dd>{pv.feeAtBasePrice ? fmt(pv.feeAtBasePrice) : "—"} <span className="note">of which burned {pv.burnedAtBasePrice ? fmt(pv.burnedAtBasePrice) : "—"}, to the producer {pv.tipAtBasePrice ? fmt(pv.tipAtBasePrice) : "—"}</span></dd>
             <dt>Maximum fee</dt><dd>{fmt(pv.maxFee)}</dd>

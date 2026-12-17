@@ -26,8 +26,7 @@ export class WalletKey {
         wasm.__wbg_walletkey_free(ptr, 0);
     }
     /**
-     * The account's address, `0x` and 64 hex digits: the address of its declaration, not of
-     * its key.
+     * The account's address, `0x` and 64 hex digits.
      * @returns {string}
      */
     get address() {
@@ -74,7 +73,7 @@ export class WalletKey {
     /**
      * The account of the key that `seed_hex` (`0x` and the scheme's seed length in hex, drawn
      * at random by the browser) gives under the scheme named `scheme_name`: an account made
-     * in the wallet, a single-key account under the wallet's fixed salt.
+     * in the wallet, a single-key account derived from its key.
      * @param {string} scheme_name
      * @param {string} seed_hex
      * @returns {WalletKey}
@@ -101,9 +100,7 @@ export class WalletKey {
      * Funded account `index` of the devnet with network id `network`, under the signature
      * scheme its standard names `scheme_name` (for example `SLH-BLAKE2s-128s`), whose blocks
      * come every `block_interval_secs` seconds and whose transfer delays run from
-     * `min_transfer_delay_secs` to `max_transfer_delay_secs`: its key, and the declaration
-     * whose address the devnet's genesis state funds. One of odd index names funded account 0
-     * as its guardian.
+     * `min_transfer_delay_secs` to `max_transfer_delay_secs` with its requested policy.
      *
      * # Errors
      *
@@ -132,7 +129,7 @@ export class WalletKey {
         return WalletKey.__wrap(ret[0]);
     }
     /**
-     * The account's guardian, `0x` hex, which co-signs its transfers; `undefined` for none.
+     * The requested guardian, `0x` hex, which co-signs its transfers; `undefined` for none.
      * @returns {string | undefined}
      */
     get guardian() {
@@ -211,6 +208,28 @@ export class WalletKey {
             return getStringFromWasm0(ret[0], ret[1]);
         } finally {
             wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+        }
+    }
+    /**
+     * Owner-signed setup for a fresh guarded account, in the changeDefinition wire format.
+     * @returns {string}
+     */
+    setupChange() {
+        let deferred2_0;
+        let deferred2_1;
+        try {
+            const ret = wasm.walletkey_setupChange(this.__wbg_ptr);
+            var ptr1 = ret[0];
+            var len1 = ret[1];
+            if (ret[3]) {
+                ptr1 = 0; len1 = 0;
+                throw takeFromExternrefTable0(ret[2]);
+            }
+            deferred2_0 = ptr1;
+            deferred2_1 = len1;
+            return getStringFromWasm0(ptr1, len1);
+        } finally {
+            wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
         }
     }
     /**

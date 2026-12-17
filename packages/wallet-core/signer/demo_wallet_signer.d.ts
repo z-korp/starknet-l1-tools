@@ -22,16 +22,14 @@ export class WalletKey {
     /**
      * The account of the key that `seed_hex` (`0x` and the scheme's seed length in hex, drawn
      * at random by the browser) gives under the scheme named `scheme_name`: an account made
-     * in the wallet, a single-key account under the wallet's fixed salt.
+     * in the wallet, a single-key account derived from its key.
      */
     static fromSeed(scheme_name: string, seed_hex: string): WalletKey;
     /**
      * Funded account `index` of the devnet with network id `network`, under the signature
      * scheme its standard names `scheme_name` (for example `SLH-BLAKE2s-128s`), whose blocks
      * come every `block_interval_secs` seconds and whose transfer delays run from
-     * `min_transfer_delay_secs` to `max_transfer_delay_secs`: its key, and the declaration
-     * whose address the devnet's genesis state funds. One of odd index names funded account 0
-     * as its guardian.
+     * `min_transfer_delay_secs` to `max_transfer_delay_secs` with its requested policy.
      *
      * # Errors
      *
@@ -46,6 +44,10 @@ export class WalletKey {
      */
     previewAction(request_json: string, context_json: string): string;
     /**
+     * Owner-signed setup for a fresh guarded account, in the changeDefinition wire format.
+     */
+    setupChange(): string;
+    /**
      * The action `request_json` (an `ActionRequest`) asks for, signed by this key alone: a
      * `SignedAction` as JSON. The key signs as the owner of its own account for the signer
      * set `owner`, and as the guardian of the request's `sender` for `guardian`, a recovery.
@@ -53,12 +55,11 @@ export class WalletKey {
      */
     signAction(request_json: string): string;
     /**
-     * The account's address, `0x` and 64 hex digits: the address of its declaration, not of
-     * its key.
+     * The account's address, `0x` and 64 hex digits.
      */
     readonly address: string;
     /**
-     * The account's guardian, `0x` hex, which co-signs its transfers; `undefined` for none.
+     * The requested guardian, `0x` hex, which co-signs its transfers; `undefined` for none.
      */
     readonly guardian: string | undefined;
     /**
@@ -104,6 +105,7 @@ export interface InitOutput {
     readonly walletkey_previewAction: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly walletkey_publicKey: (a: number) => [number, number];
     readonly walletkey_scheme: (a: number) => [number, number];
+    readonly walletkey_setupChange: (a: number) => [number, number, number, number];
     readonly walletkey_signAction: (a: number, b: number, c: number) => [number, number, number, number];
     readonly __wbindgen_externrefs: WebAssembly.Table;
     readonly __wbindgen_malloc: (a: number, b: number) => number;

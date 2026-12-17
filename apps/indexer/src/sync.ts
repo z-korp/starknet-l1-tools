@@ -116,9 +116,9 @@ function storeBlock(db: DatabaseSync, block: Block) {
     block.tx_list_commitment, block.tx_hashes.length, (BigInt(block.base_price) * BigInt(block.gas)).toString(), now(),
   );
   const insertTx = db.prepare(
-    `INSERT INTO txs (hash, block_hash, position, sender, nonce, price, priority, action, definition, effect,
+    `INSERT INTO txs (hash, block_hash, position, sender, nonce, price, priority, action, effect,
        release_time, total_amount, gas, min_gas, fee_burned, fee_priority, height)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   );
   const insertTransfer = db.prepare("INSERT INTO transfers (tx_hash, block_hash, idx, recipient, amount, height) VALUES (?, ?, ?, ?, ?, ?)");
   txs.forEach((t, position) => {
@@ -128,7 +128,7 @@ function storeBlock(db: DatabaseSync, block: Block) {
     else if (priorityTotal !== null) priorityTotal += fees.priority;
     const total = t.transfers.reduce((s, x) => s + BigInt(x.amount), 0n);
     insertTx.run(
-      t.hash, block.hash, position, t.sender, t.nonce, t.price, t.priority, t.action, t.definition, t.effect,
+      t.hash, block.hash, position, t.sender, t.nonce, t.price, t.priority, t.action, t.effect,
       t.release_time, total.toString(), gas, leastGas(block, position), fees?.burned.toString() ?? null, fees?.priority.toString() ?? null, block.height,
     );
     t.transfers.forEach((x, idx) => insertTransfer.run(t.hash, block.hash, idx, x.recipient, x.amount, block.height));
@@ -165,7 +165,6 @@ function leastGas(block: Block, position: number): number {
   return txGas({
     action: t.action,
     transfers: t.transfers.length,
-    definitionBytes: t.definition ? (t.definition.length - 2) / 2 : 0,
     signatures: Number(owner !== null) + Number(guardian !== null),
     delayed: t.effect === "delayed",
   });
@@ -252,7 +251,7 @@ async function refreshAccounts(db: DatabaseSync, node: Node, addresses: Hex[]) {
       const acc = a as import("@zkorp/spq-client").Account;
       upsert.run(acc.address, acc.exists ? 1 : 0, acc.balance, acc.nonce, acc.pool_tx, acc.tip.height, acc.tip.hash);
       forget.run(acc.address);
-      for (const w of [...(acc.config?.in_force.watchtowers ?? []), ...(acc.config?.pending_change?.change.watchtowers ?? [])]) watch.run(acc.address, w);
+      for (const w of [...acc.config.in_force.watchtowers, ...(acc.config.pending_change?.change.watchtowers ?? [])]) watch.run(acc.address, w);
       if (acc.alert) setAlert.run(acc.alert.level, acc.alert.expires_at, acc.address, acc.nonce - 1);
     }
   });

@@ -9,7 +9,7 @@ import { createGatewayServer, createHandler, readTransaction, Buckets, type Conf
 
 initSignerSync({ module: readFileSync(createRequire(import.meta.url).resolve("@zkorp/spq-wallet-core/signer.wasm")) });
 const faucetKey = fundedKey({
-  network_id: 1, scheme: "SLH-BLAKE2s-128s", block_interval_secs: 10,
+  network_id: 1, schemes: ["SLH-BLAKE2s-128s"], block_interval_secs: 10,
   delay_params: { min_transfer_delay_seconds: 180, max_transfer_delay_seconds: 172_800 },
 } as NetworkInfo, 254);
 const userKey = WalletKey.fromSeed("SLH-BLAKE2s-128s", "0x" + "42".repeat(48));
@@ -68,7 +68,7 @@ test("readTransaction reads the sender and the amounts of a real signed transact
   assert.equal(readTransaction(raw + "00"), null); // trailing bytes
 });
 
-test("a funded account sends transfers alone: no config change, no alert, and its first one is priced with its declaration", async () => {
+test("a funded account sends transfers alone: no config change, no alert, and its first one costs what the others do", async () => {
   const g = await start();
   const act = (action: object) =>
     JSON.parse(faucetKey.signAction(JSON.stringify({ network: 1, nonce: 1, price: "10", priority: "1", signerSet: "owner", action }))).raw;
@@ -77,10 +77,23 @@ test("a funded account sends transfers alone: no config change, no alert, and it
   const change = await g.rpc(call("spq_submitTransaction", { transaction: act({ kind: "changeDefinition", change: { transferDelaySeconds: 600 } }) }), "7.7.7.2");
   assert.equal(change.status, 403);
   assert.equal(g.upstream.length, 0);
-  // 5,232 gas more than a later transfer: (59 + 32) x 16 for the declaration's bytes, 59 x 64 to store the definition.
-  const most = 1_000_000_000 - 931_760;
-  assert.equal((await g.rpc(call("spq_submitTransaction", { transaction: signed(faucetKey, String(most), "10", "1", 1, 0) }), "7.7.7.3")).status, 403);
-  assert.equal((await g.rpc(call("spq_submitTransaction", { transaction: signed(faucetKey, String(most - 52_320), "10", "1", 1, 0) }), "7.7.7.4")).status, 200);
+  const most = 1_000_000_000 - 931_600;
+  assert.equal((await g.rpc(call("spq_submitTransaction", { transaction: signed(faucetKey, String(most + 1), "10", "1", 1, 0) }), "7.7.7.3")).status, 403);
+  assert.equal((await g.rpc(call("spq_submitTransaction", { transaction: signed(faucetKey, String(most), "10", "1", 1, 0) }), "7.7.7.4")).status, 200);
+  g.close();
+});
+
+test("until the funded accounts are known, reads are answered and no transaction passes", async () => {
+  const g = await start({ fundedAccounts: null });
+  assert.equal((await g.rpc(call("spq_getTip"))).status, 200);
+  for (const key of [userKey, faucetKey]) {
+    const r = await g.rpc([call("spq_getTip"), call("spq_submitTransaction", { transaction: signed(key, "5") })]);
+    assert.equal(r.status, 503);
+    assert.ok(Number(r.headers.get("retry-after")) > 0);
+    assert.match((await r.json()).error.message, /starting/);
+  }
+  assert.equal(g.upstream.length, 1);
+  assert.equal((await (await fetch(`${g.base}/health`)).json()).submissions, false);
   g.close();
 });
 
@@ -132,9 +145,9 @@ test("faucet transactions are capped in amount and rate", async () => {
   const g = await start();
   const big = await g.rpc(call("spq_submitTransaction", { transaction: signed(faucetKey, "1000000001") }), "5.5.5.5");
   assert.equal(big.status, 403);
-  // amount + worst-case gas (93,176: a new record and a wait) x price (10) must fit the cap.
-  assert.equal((await g.rpc(call("spq_submitTransaction", { transaction: signed(faucetKey, String(1_000_000_000 - 931_760 + 1)) }), "5.5.5.5")).status, 403);
-  assert.equal((await g.rpc(call("spq_submitTransaction", { transaction: signed(faucetKey, String(1_000_000_000 - 931_760)) }), "5.5.5.5")).status, 200);
+  // amount + worst-case gas (93,160: a new record and a wait) x price (10) must fit the cap.
+  assert.equal((await g.rpc(call("spq_submitTransaction", { transaction: signed(faucetKey, String(1_000_000_000 - 931_600 + 1)) }), "5.5.5.5")).status, 403);
+  assert.equal((await g.rpc(call("spq_submitTransaction", { transaction: signed(faucetKey, String(1_000_000_000 - 931_600)) }), "5.5.5.5")).status, 200);
   g.tick(20_000); // past the submission limit (3 in a burst), not the faucet's
   const limited = await g.rpc(call("spq_submitTransaction", { transaction: signed(faucetKey, "1") }), "5.5.5.5");
   assert.equal(limited.status, 429);

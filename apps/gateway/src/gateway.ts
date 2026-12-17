@@ -12,7 +12,7 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type { ReadableStream } from "node:stream/web";
 import { Buckets, clientKey } from "@zkorp/spq-client/ratelimit";
-import { GAS, txGas } from "@zkorp/spq-client";
+import { txGas } from "@zkorp/spq-client";
 import { decode, type TransactionView } from "@zkorp/spq-wallet-core/signer";
 
 export { Buckets };
@@ -42,7 +42,8 @@ export interface Config {
   /** perHour is per client; globalPerMin bounds all clients together (one attacker may hold many /64s). */
   faucet: { perHour: number; globalPerMin: number; maxAmount: bigint; maxPriority: bigint };
   /** Addresses of the devnet's funded accounts (their keys are public by design). */
-  fundedAccounts: Set<string>;
+  /** Null until they are derived: until then no transaction passes, since a faucet payment cannot be told from another. */
+  fundedAccounts: Set<string> | null;
   allowOrigin: string;
 }
 
@@ -60,8 +61,7 @@ export function readTransaction(hex: string): TransactionView | null {
  * null. The keys are public, so the gateway bounds everything the sender can lose, fees included:
  * one transfer signed by the account alone, no config change (it could lock the account), no alert
  * (three funded accounts are the devnet's watchtowers), a price near the base price, a small
- * priority, and amount + worst-case gas × price under the cap. A first transaction carries the
- * account's declaration, which the node holds to the sender's address: it is allowed, and priced.
+ * priority, and amount + worst-case gas × price under the cap.
  */
 export function faucetRefusal(t: TransactionView, nextBasePrice: bigint, cfg: Config["faucet"]): string | null {
   if (t.action !== "transfers" || t.transfers.length !== 1 || t.signerSet !== "owner") return "one transfer, signed by the account alone";
@@ -70,8 +70,7 @@ export function faucetRefusal(t: TransactionView, nextBasePrice: bigint, cfg: Co
   if (amount > cfg.maxAmount) return `at most ${cfg.maxAmount} per transaction`;
   if (price > 2n * nextBasePrice) return "price above twice the base price";
   if (BigInt(t.priority) > cfg.maxPriority) return `priority above ${cfg.maxPriority}`;
-  const definitionBytes = t.declaration ? t.declaration.declarationBytes - GAS.saltBytes : 0;
-  const maxGas = BigInt(txGas({ action: "transfers", transfers: 1, definitionBytes, signatures: 1, delayed: true }, 1));
+  const maxGas = BigInt(txGas({ action: "transfers", transfers: 1, signatures: 1, delayed: true }, 1));
   if (amount + maxGas * price > cfg.maxAmount) return `amount plus fees above ${cfg.maxAmount}`;
   return null;
 }
@@ -166,7 +165,7 @@ export function createHandler(
       });
       return res.end();
     }
-    if (url.pathname === "/health" && req.method === "GET") return send(200, { status: "ok" });
+    if (url.pathname === "/health" && req.method === "GET") return send(200, { status: "ok", submissions: cfg.fundedAccounts !== null });
     if (!general.take(client)) return rpcError(429, -32005, "rate limited", null);
 
     if (req.method === "GET" && INDEXER_ROUTE.test(url.pathname)) {
@@ -218,6 +217,10 @@ export function createHandler(
     if (!leave) return rpcError(503, -32603, "busy, try again", null, { "retry-after": "1" });
     try {
       const submitted = calls.filter((c) => (c as { method: string }).method === "spq_submitTransaction");
+      const funded = cfg.fundedAccounts;
+      if (submitted.length && !funded) {
+        return rpcError(503, -32006, "the gateway is starting and takes no transaction yet: try again in a few minutes", null, { "retry-after": "60" });
+      }
       if (submitted.length && !submits.take(client, submitted.length)) return rpcError(429, -32005, "too many submissions, slow down");
       for (const c of submitted) {
         const tx = (c as { params?: { transaction?: unknown } }).params?.transaction;
@@ -227,7 +230,7 @@ export function createHandler(
         if (!sum) return rpcError(400, -32602, "transaction must be a canonical 0x-hex transaction");
         // As the node would: only a valid payment counts against the faucet's limits.
         if (!sum.signaturesVerify) return rpcError(400, 2, "INVALID_SIGNATURE", (c as { id?: unknown }).id ?? null);
-        if (cfg.fundedAccounts.has(sum.sender)) {
+        if (funded!.has(sum.sender)) {
           let base: bigint;
           try {
             base = await basePrice();

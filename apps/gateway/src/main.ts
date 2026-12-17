@@ -1,14 +1,14 @@
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
+import { Worker } from "node:worker_threads";
 import { SpqClient, TX_FORMAT } from "@zkorp/spq-client";
-import { initSignerSync, fundedKey } from "@zkorp/spq-wallet-core/signer";
-import { createGatewayServer, createHandler } from "./gateway.ts";
+import { initSignerSync } from "@zkorp/spq-wallet-core/signer";
+import { createGatewayServer, createHandler, type Config } from "./gateway.ts";
 
 const env = (k: string, d: string) => process.env[k] ?? d;
 const NODE_URL = env("NODE_URL", "http://127.0.0.1:9545/v0");
 const node = new SpqClient(NODE_URL);
 
-// The funded accounts' keys are public (derived from the network id): transactions from them are the faucet.
 const net = await (async () => {
   for (;;) {
     try {
@@ -22,14 +22,8 @@ const net = await (async () => {
   }
 })();
 initSignerSync({ module: readFileSync(createRequire(import.meta.url).resolve("@zkorp/spq-wallet-core/signer.wasm")) });
-const funded = new Set<string>();
-for (let i = 0; i < net.funded_accounts; i++) {
-  const k = fundedKey(net, i);
-  funded.add(k.address);
-  k.free();
-}
 
-const handler = createHandler({
+const config: Config = {
   nodeUrl: NODE_URL,
   indexerUrl: env("INDEXER_URL", "http://127.0.0.1:8787"),
   maxBodyBytes: Number(env("MAX_BODY_BYTES", "32768")),
@@ -43,10 +37,17 @@ const handler = createHandler({
     maxAmount: BigInt(env("FAUCET_MAX_AMOUNT", "1000000000")),
     maxPriority: BigInt(env("FAUCET_MAX_PRIORITY", "10")),
   },
-  fundedAccounts: funded,
+  fundedAccounts: null,
   allowOrigin: env("ALLOW_ORIGIN", "*"),
-}, fetch, Date.now, () => node.tip());
+};
 
-const server = createGatewayServer(handler);
+const server = createGatewayServer(createHandler(config, fetch, Date.now, () => node.tip()));
 const port = Number(env("PORT", "8080"));
-server.listen(port, () => console.log(`gateway on :${port} -> ${NODE_URL} (network ${net.network_id}, ${funded.size} faucet accounts)`));
+server.listen(port, () => console.log(`gateway on :${port} -> ${NODE_URL} (network ${net.network_id}): reads only, until the faucet accounts are derived`));
+
+// The funded accounts' keys are public (derived from the network id): transactions from them are the faucet.
+// Reads do not wait for them. An error in the worker ends the process, which is then started again.
+new Worker(new URL("./funded.ts", import.meta.url), { workerData: net }).on("message", (funded: Set<string>) => {
+  config.fundedAccounts = funded;
+  console.log(`${funded.size} faucet accounts after ${Math.round(performance.now() / 1000)} s: transactions accepted`);
+});

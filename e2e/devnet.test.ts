@@ -52,7 +52,8 @@ before(async () => {
   start(["src/main.ts"], "apps/indexer", { SPQ_RPC_URL: RPC, INDEXER_DB: db, INDEXER_PORT });
   start(["src/main.ts"], "apps/gateway", { NODE_URL: RPC, INDEXER_URL: INDEXER, PORT: GATEWAY_PORT });
   start([join(root, "node_modules/next/dist/bin/next"), "start", "-p", EXPLORER_PORT], "apps/explorer", { SPQ_RPC_URL: RPC, INDEXER_URL: INDEXER });
-  await until("the gateway", () => client.tip());
+  // It answers reads at once, and takes transactions once it has derived the funded accounts.
+  await until("the gateway", async () => ((await (await fetch(`http://127.0.0.1:${GATEWAY_PORT}/health`)).json()) as { submissions: boolean }).submissions);
   await until("the explorer", async () => (await fetch(`${EXPLORER}/reorgs`)).ok);
 });
 after(() => children.forEach((c) => c.kill()));
@@ -86,7 +87,7 @@ test("faucet, transfer, and both in the explorer", async () => {
   for (const text of [`/account/${address}`, "123,456,789", "included · depth", "paid in its block"]) assert.ok(tx.includes(text), `tx page: ${text}`);
   const sender = await page(`/account/${address}`);
   for (const text of ["1 of 1", "No active alert", "900,000,000", "123,456,789"]) assert.ok(sender.includes(text), `account page: ${text}`);
-  assert.ok((await page(`/account/${recipient}`)).includes("None yet: an account declares its config"), "recipient's page");
+  assert.ok((await page(`/account/${recipient}`)).includes("1 of 1"), "recipient's page");
   assert.ok((await page(`/block/${height}`)).includes(sent.hash.slice(0, 8)), "block page");
   assert.ok((await page(`/search?q=${sent.hash}`)).includes("123,456,789"), "search");
 });

@@ -1,8 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { newMnemonic, checkMnemonic, deriveSeed, encode, SEED_BYTES, REAL_PHRASE_REFUSED } from "./derive.ts";
-import { generateMnemonic, validateMnemonic } from "@scure/bip39";
+import { newMnemonic, checkMnemonic, accountSeed, deriveSeed, encode, SEED_BYTES, REAL_PHRASE_REFUSED } from "./derive.ts";
+import { generateMnemonic, mnemonicToSeedWebcrypto, validateMnemonic } from "@scure/bip39";
 import { wordlist } from "@scure/bip39/wordlists/english.js";
 import { sealVault, openVault, WrongPassword } from "./vault.ts";
 import { txGas, type NetworkInfo } from "@zkorp/spq-client";
@@ -11,13 +11,15 @@ import { initSignerSync, WalletKey, fundedKey, signTransfer, preview, decode } f
 // The devnet phrase of entropy 0x01…01 (32 bytes). (Zero entropy happens to share its checksum word with
 // standard BIP-39, the 1-in-256 case: that phrase is refused like any standard one.)
 const PHRASE = encode(new Uint8Array(32).fill(1));
-const NET1 = { genesisHash: "0x" + "11".repeat(32), scheme: "SLH-BLAKE2s-128s", index: 0 };
+const FIRST = { scheme: "SLH-BLAKE2s-128s", index: 0 };
+// Upstream's docs/wallet_key_derivation_vectors.json, at the commit in ../signer/SOURCE.md.
+const VECTORS = JSON.parse(readFileSync(new URL("./wallet_key_derivation_vectors.json", import.meta.url), "utf8"));
 
 // spq_getNetwork.delay_params.watchtowers of a local devnet (network 1, 256 funded accounts).
 const WATCHTOWERS = [
-  "0x0fbb7dfa5f25a80f201401f757802a14bdaacf1f4b087c1e1ec0d8c1443c6457",
-  "0xa2c87e2935bec277fe451f6e67fa2948ee650054aa86904751b0b679dd94f32e",
-  "0xecaec290079535fcf85ebab68db059bbe92713313ec9b9789a9a97fc735ac605",
+  "0x9c4dd3359587adf706e60c3b69ac81883c1541ea81f530372d4953d8cc3c08c1",
+  "0xbfc46a55d74668a2ac93821f3286804a74353d84b2c8f3a66a8ae9193fbb4027",
+  "0xc2d4c0b0ab67375548b3d6f18dfbc82e38109340770109a90e7cdf0d1e4d8641",
 ];
 
 initSignerSync({ module: readFileSync(new URL("../signer/demo_wallet_signer_bg.wasm", import.meta.url)) });
@@ -31,32 +33,33 @@ test("phrases: 24 words, checksum checked, normalised", () => {
   assert.match(String(checkMnemonic("abandon abandon")), /24 words/);
 });
 
-test("derivation is deterministic and pinned", async () => {
-  const seed = await deriveSeed(PHRASE, NET1);
-  assert.equal(seed.length, 2 + 2 * SEED_BYTES);
-  assert.equal(seed, await deriveSeed(PHRASE, { ...NET1, genesisHash: NET1.genesisHash.toUpperCase().replace("0X", "0x") }));
-  // Pinned: a change here moves every user's address.
-  assert.equal(
-    seed,
-    // Checked against node:crypto hkdfSync(sha256, 32 bytes of 0x01, salt, info, 48).
-    "0x31cb52570dec39d651b56fae468af945650e0fc776c9f03390b2b60eab10506b9b62985c45ac528b8c1c7c638d152b48",
-  );
+test("upstream's derivation vectors give their seeds, public keys and addresses", async () => {
+  assert.equal(VECTORS.length, 16);
+  for (const v of VECTORS) {
+    const name = `${v.scheme}/${v.account_index}/${v.passphrase}`;
+    const bip39Seed = await mnemonicToSeedWebcrypto(v.mnemonic, v.passphrase);
+    assert.equal("0x" + Buffer.from(bip39Seed).toString("hex"), v.bip39_seed, name);
+    const seed = accountSeed(bip39Seed, { scheme: v.scheme, index: v.account_index });
+    assert.equal(seed, v.keygen_seed, name);
+    const key = WalletKey.fromSeed(v.scheme, seed);
+    assert.deepEqual([key.publicKey, key.address], [v.public_key, v.address], name);
+  }
 });
 
-test("each network, scheme and index gets its own seed", async () => {
-  const seeds = await Promise.all([
-    deriveSeed(PHRASE, NET1),
-    deriveSeed(PHRASE, { ...NET1, genesisHash: "0x" + "22".repeat(32) }),
-    deriveSeed(PHRASE, { ...NET1, scheme: "SLH-DSA-SHA2-128s" }),
-    deriveSeed(PHRASE, { ...NET1, index: 1 }),
-  ]);
-  assert.equal(new Set(seeds).size, 4);
+test("a devnet phrase goes through the same derivation, pinned", async () => {
+  const seed = await deriveSeed(PHRASE, FIRST);
+  assert.equal(seed.length, 2 + 2 * SEED_BYTES);
+  assert.equal(seed, accountSeed(await mnemonicToSeedWebcrypto(PHRASE), FIRST));
+  // Checked against node:crypto pbkdf2Sync and createHmac. A change here moves every user's address.
+  assert.equal(seed, "0x3a1d4f9871f92f9247ba3cab5a29499201acd5c5ca4ce37fa9de0267390be6ff0a260a5e93497f7ce791255a2e298dc2");
+  await assert.rejects(deriveSeed("abandon ".repeat(11) + "about", FIRST), /not a devnet phrase/);
+  for (const index of [-1, 0.5, 2 ** 31]) await assert.rejects(deriveSeed(PHRASE, { ...FIRST, index }), /2\^31/);
 });
 
 test("the seed gives a signer key whose address is stable", async () => {
-  const key = WalletKey.fromSeed(NET1.scheme, await deriveSeed(PHRASE, NET1));
+  const key = WalletKey.fromSeed(FIRST.scheme, await deriveSeed(PHRASE, FIRST));
   assert.match(key.address, /^0x[0-9a-f]{64}$/);
-  const again = WalletKey.fromSeed(NET1.scheme, await deriveSeed(PHRASE, NET1));
+  const again = WalletKey.fromSeed(FIRST.scheme, await deriveSeed(PHRASE, FIRST));
   assert.equal(key.address, again.address);
   const recipient = "0x" + "ab".repeat(32);
   const request = { network: 1, nonce: 1, price: "10", priority: "2", transfers: [{ recipient, amount: "5" }] };
@@ -64,27 +67,29 @@ test("the seed gives a signer key whose address is stable", async () => {
   const view = decode(signed.raw);
   assert.equal(view.sender, key.address);
   assert.equal(view.signaturesVerify, true);
-  assert.equal(view.declaration, null);
   assert.deepEqual(view.transfers, request.transfers);
-  // The kind byte, the 136-byte body, the signer set's byte, then the scheme, the key and the signature.
-  assert.equal(signed.transactionBytes, 1 + 136 + 1 + 1 + 32 + 7856);
-  // The first transaction declares the account, and only that one; our gas schedule is the signer's.
+  // The kind byte, the 135-byte body, the signer set's byte, then the scheme, the key and the signature.
+  assert.equal(signed.transactionBytes, 1 + 135 + 1 + 1 + 32 + 7856);
+  // Our gas schedule is the signer's, and a first transaction costs what a later one does.
   const first = { ...request, nonce: 0 };
-  assert.equal(decode(signTransfer(key, first).raw).declaration!.address, key.address);
   const gas = { action: "transfers" as const, transfers: 1, signatures: 1, delayed: false };
-  assert.equal(preview(key, request, [], "1", "1000000").gas, txGas({ ...gas, definitionBytes: 0 }));
-  assert.equal(preview(key, first, [recipient], "1", "1000000").gas, txGas({ ...gas, definitionBytes: 59 }, 1));
+  assert.equal(preview(key, request, [], "1", "1000000").gas, txGas(gas));
+  assert.equal(preview(key, first, [recipient], "1", "1000000").gas, txGas(gas, 1));
 });
 
 test("funded accounts are the devnet's: checked against the whitelist a node answers", () => {
   const net = {
-    network_id: 1, scheme: "SLH-BLAKE2s-128s", block_interval_secs: 10,
+    network_id: 1, schemes: ["SLH-BLAKE2s-128s"], block_interval_secs: 10,
     delay_params: { min_transfer_delay_seconds: 180, max_transfer_delay_seconds: 172_800 },
   } as NetworkInfo;
   // Of 256 funded accounts, the watchtowers spq_getNetwork lists are 248, 250 and 252.
   assert.equal(WATCHTOWERS.includes(fundedKey(net, 248).address), true);
   assert.equal(fundedKey(net, 254).guardian, undefined);
   assert.equal(fundedKey(net, 255).guardian, fundedKey(net, 0).address);
+  // Two schemes take the indices in turn.
+  const two = { ...net, schemes: ["SLH-DSA-SHA2-128s", "SLH-BLAKE2s-128s"] };
+  assert.equal(fundedKey(two, 9).address, fundedKey(net, 4).address);
+  assert.equal(fundedKey(two, 8).scheme, "SLH-DSA-SHA2-128s");
 });
 
 test("vault: round trip, wrong password, tampering, weak password", async () => {
