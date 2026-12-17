@@ -94,6 +94,11 @@ for var in SPQ_NODE_IMAGE SPQ_INDEXER_IMAGE SPQ_WATCHTOWER_IMAGE SPQ_GATEWAY_IMA
       || ko "$var='$ref' is not ghcr.io/z-korp/spq-<name>@sha256:<digest>"
   fi
 done
+# Another version of the node may not read this tag's format: it must be the commit the tag's own workflow builds.
+want=$(sed -n 's/^  UPSTREAM_COMMIT: *//p' .github/workflows/images.yml)
+built=$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$(get SPQ_NODE_IMAGE)" 2>/dev/null)
+[ -n "$want" ] && [ "$built" = "$want" ] && ok "the node image was built from upstream $want" \
+  || ko "the node image was built from upstream '${built:-unknown}', not $want: take SPQ_NODE_IMAGE from this tag's Images run (or pull it first)"
 # The wallet is built for given URLs (it calls the RPC from the browser): they must be these hostnames.
 wallet=$(get SPQ_WALLET_IMAGE)
 built=$(docker image inspect -f '{{index .Config.Labels "org.zkorp.spq.rpc-url"}}' "$wallet" 2>/dev/null)

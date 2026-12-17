@@ -37,6 +37,8 @@ jobs:
         with:
           context: .
           build-args: SPQ_NODE_COMMIT=${{ env.UPSTREAM_COMMIT }}
+          # deploy/preflight.sh compares it with UPSTREAM_COMMIT at the deployed tag.
+          labels: org.opencontainers.image.revision=${{ env.UPSTREAM_COMMIT }}
           push: true
           tags: ghcr.io/${{ github.repository_owner }}/spq-node:${{ env.UPSTREAM_COMMIT }}
           provenance: true
