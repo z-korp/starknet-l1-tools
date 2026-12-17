@@ -48,6 +48,13 @@ server.listen(port, () => console.log(`gateway on :${port} -> ${NODE_URL} (netwo
 // The funded accounts' keys are public (derived from the network id): transactions from them are the faucet.
 // Reads do not wait for them. An error in the worker ends the process, which is then started again.
 new Worker(new URL("./funded.ts", import.meta.url), { workerData: net }).on("message", (funded: Set<string>) => {
+  // The network's watchtowers are funded accounts: a list without them is not the node's, and the faucet's limits would
+  // not apply. A restart would derive the same one: reads go on, transactions stay refused.
+  // shortcut: they all have one scheme when a network has two; check an account of each before running such a network.
+  const { watchtowers } = net.delay_params;
+  if (!watchtowers.length || !watchtowers.every((w) => funded.has(w))) {
+    return console.error(`the ${funded.size} faucet accounts derived are not the node's: no transaction is accepted`);
+  }
   config.fundedAccounts = funded;
   console.log(`${funded.size} faucet accounts after ${Math.round(performance.now() / 1000)} s: transactions accepted`);
 });
