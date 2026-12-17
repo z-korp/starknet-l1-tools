@@ -221,9 +221,11 @@ On the miner's host: `docker compose -f deploy/miner/compose.yml --env-file depl
 Without `--profile miner-host` and `MINER_HOST` set, that file starts nothing: the miner cannot be started on
 the VPS by mistake.
 
-Check: `https://l1-rpc.cdn-zkorp.xyz/health` answers `{"status":"ok"}`, the explorer shows a growing height, and
-`docker compose ... logs --tail 5 producer-0` shows `new tip` lines. The gateway takes about three
-minutes to start at its CPU cap (it derives the 256 faucet addresses).
+Check: `https://l1-rpc.cdn-zkorp.xyz/health` answers `{"status":"ok","submissions":true}`, the explorer shows
+a growing height, and `docker compose ... logs --tail 5 producer-0` shows `new tip` lines. The gateway answers reads
+within seconds of the node. It takes no transaction, and says `"submissions":false`, until it has derived the 256
+faucet addresses: 3 to 5 minutes at its CPU cap in trial runs, longer on a slower server. Meanwhile the wallet shows
+balances, and its faucet and transfers are refused with "the gateway is starting".
 
 If the indexer's log says its database `was written by an older version`, the release changed the index's layout.
 Remove the index alone; it is read again from the node, and the chain is not touched:
@@ -258,22 +260,25 @@ The miners keep no chain data and need nothing: they take up the new chain by th
 
 ## Move to a node with another format: restart from genesis
 
-A node refuses a database written by an older format, and the chain itself changes: another genesis, other
-addresses for the same keys. This is the case from upstream `3de81e7` to `e3c2130` (signed actions, accounts with
-rules, miners outside the node). Nothing carries over: balances and history are gone, a wallet's recovery phrase
-still works but opens an empty account at a new address, and old links in the explorer answer "not found". Say so
-before doing it.
+A node refuses a database written by an older format (`the storage has an incompatible format marker`, in its log),
+and the chain itself changes: another genesis, other addresses for the same keys. This is the case from upstream
+`e3c2130` (tag `devnet-2026-12-16`) to `394f72f` (`tx_format: "action_v1"`: no declaration in a transaction, an address is the hash of its key, another peer protocol
+and another database format). Nothing carries over: balances and history are gone, and old links in the explorer
+answer "not found". A wallet's recovery phrase still works but opens an empty account at a new address: the address
+is made another way, and so is the key, which now follows upstream's shared derivation. Say so before doing it.
 
 **Before the outage** (the old chain keeps running):
 1. Run the `Images` workflow on the reviewed commit, load or pull the new images on the server, and the new
    node image on the miner's host ("Images"). The old images stay: they are the way back.
-2. Make the mining credential ("Mining credential").
-3. Keep the old configuration, on both machines: `cp -p deploy/.env deploy/.env.previous`, and the same for
+2. Keep the old configuration, on both machines: `cp -p deploy/.env deploy/.env.previous`, and the same for
    `deploy/images.lock` and `deploy/miner/.env`. Write down the old tag.
-4. Copy the new `deploy/miner/` to the miner's host **beside** the old one, with its `.env`.
+3. Copy the new `deploy/miner/` to the miner's host **beside** the old one, with a copy of the old `.env` where only
+   `SPQ_NODE_IMAGE` changes. The mining credential stays as it is, on both machines. The new files run the node image's
+   `spq-miner`, which the old image does not have; the old files run `spq-devnet miner`, which the new image does not
+   have: neither works with the other's image.
 
 **The outage** starts here:
-1. On the miner's host, with the **old** files (the new ones no longer name the old `miner` service):
+1. On the miner's host, with the **old** files:
    ```bash
    docker compose -f deploy/miner/compose.yml --env-file deploy/miner/.env --profile miner-host down
    ```
@@ -282,9 +287,9 @@ before doing it.
    docker compose -f deploy/compose.yml --env-file deploy/.env down
    git fetch --tags && git checkout <reviewed tag>
    ```
-   Now fill in `deploy/.env` (the new `SPQ_*_IMAGE` lines and `SPQ_MINING_AUTH`) and put the new
-   `deploy/images.lock` in place. Then, as one command, which removes nothing unless preflight ends with 0 failed
-   check(s) (without `deploy/images.lock` when the images come from the registry):
+   Now put the six new `SPQ_*_IMAGE` lines in `deploy/.env`, `SPQ_NODE_IMAGE` included, and the new
+   `deploy/images.lock` in place; nothing else changes there. Then, as one command, which removes nothing unless
+   preflight ends with 0 failed check(s) (without `deploy/images.lock` when the images come from the registry):
    ```bash
    sh deploy/preflight.sh deploy/.env deploy/images.lock \
      && docker volume rm spq-devnet_producer-0 spq-devnet_producer-1 spq-devnet_api spq-devnet_indexer \
@@ -299,15 +304,14 @@ before doing it.
 4. Check, in this order: in `docker logs spq-miner-miner-0-1` and `...-miner-1-1`, `proofs accepted` grows and
    `polls failed` does not (a few failures while the producers start are normal; `HttpStatus(401)` is a wrong
    password); the explorer's height grows and its blocks come from both producers (`0x…01`, `0x…02`);
-   `/health` answers; the wallet creates an account, gets coins from the faucet and sends some.
+   `/health` says `"submissions":true`; the wallet creates an account, gets coins from the faucet and sends some.
 
-The firewall, the tunnel, the relays' ports and the tailnet rules do not change. On a local
-run of these files, the reset took 12 s and the gateway answered 3 minutes later, with blocks from the first
-minute: plan for 10 minutes of outage, 30 if something needs a look.
-Afterwards, on the miner's host, `docker volume rm spq-miner_miner`: the old miner was a node and left its copy
-of the chain.
+The firewall, the tunnel, the relays' ports and the tailnet rules do not change. In two trial runs
+of this move, with these limits and both hosts on one machine, the containers were up in 1 to 3 s, the RPC
+answered after 65 and 81 s (the API node's own start), and the gateway took transactions after 4 min 16 s and
+5 min 55 s. A slower server takes longer. Announce 10 minutes of outage, 30 if something needs a look.
 
-## Move from `devnet-2026-12-15` to the next tag: the chain stays
+## Move from `devnet-2026-12-15` to `devnet-2026-12-16`: the chain stays
 
 The node does not change (upstream `e3c2130` still): **the chain is not reset**, and neither the producers, the API
 node, the relays, the tunnel nor the miner's host is touched. What changes: a new gateway, explorer and wallet, the
@@ -348,10 +352,11 @@ docker compose -f deploy/compose.yml --env-file deploy/.env up -d
 ```
 `up -d` alone is not enough: it can leave the new gateway and wallet `Created`, not started.
 
-**Expect** blocks to go on throughout, the RPC (so the wallet's and the explorer's data) to be away for 2 to 3 minutes,
-the time the new gateway takes to start at 0.10 CPU, and the explorer's and wallet's pages for about 15 seconds. Measured
-locally with these limits; a chain of 460 blocks and 4,500 payments of 16 transfers each was read again in 30 seconds. A
-longer or busier chain takes longer, and the explorer's lists stay incomplete meanwhile. Announce 10 minutes.
+**Expect** blocks to go on throughout, the RPC (so the wallet's data) to be away while the new gateway starts at
+0.10 CPU (this tag's derives the 256 faucet addresses before it answers anything), and the explorer's and wallet's
+pages for about 15 seconds. **Announce 10 minutes**: on the server, the RPC was away for 6 min 40 s; a local run with
+the same limits had taken 2 minutes. Locally too, a chain of 460 blocks and 4,500 payments of 16 transfers each was
+read again in 30 seconds. A longer or busier chain takes longer, and the explorer's lists stay incomplete meanwhile.
 
 **Check:**
 - `docker compose ... ps -a`: every service is `Up` (none `Created`), the producers and `api` were not recreated, and
