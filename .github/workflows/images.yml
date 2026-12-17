@@ -17,7 +17,7 @@ permissions:
 env:
   # The node is built from this upstream commit, with upstream's own Dockerfile.
   UPSTREAM_REPO: starkware-libs/starknet-l1
-  UPSTREAM_COMMIT: e3c2130fd740e218c4d786beef343193a3254c93
+  UPSTREAM_COMMIT: 394f72fa921314a16971de754ad4e30bd4e31fa2
   PUSH: ${{ github.event_name != 'pull_request' }}
 
 jobs:

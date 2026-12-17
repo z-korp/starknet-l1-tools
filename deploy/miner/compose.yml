@@ -13,7 +13,7 @@ x-miner: &miner
   image: ${SPQ_NODE_IMAGE:?ghcr.io/z-korp/spq-node@sha256:...}
   # Loaded by hand (deploy/README.md, "Images"); never looked up on a registry unless set otherwise.
   pull_policy: ${SPQ_PULL_POLICY:-never}
-  entrypoint: ["/usr/local/bin/spq-devnet"]
+  entrypoint: ["/usr/local/bin/spq-miner"]
   user: "10001:10001"
   restart: unless-stopped
   read_only: true
@@ -33,11 +33,11 @@ services:
   # A miner works for one producer, and each is paid to that producer's reward address (its number).
   miner-0:
     <<: *miner
-    command: [miner, --mining-rpc, "http://${VPS_TAILSCALE_IP:?}:9000/", --mining-cookie-file, /run/secrets/mining_cookie,
+    command: [--mining-rpc, "http://${VPS_TAILSCALE_IP:?}:9000/", --mining-cookie-file, /run/secrets/mining_cookie,
       --reward-address, "0000000000000000000000000000000000000000000000000000000000000001", --threads, "1", --status-secs, "60"]
   miner-1:
     <<: *miner
-    command: [miner, --mining-rpc, "http://${VPS_TAILSCALE_IP:?}:9001/", --mining-cookie-file, /run/secrets/mining_cookie,
+    command: [--mining-rpc, "http://${VPS_TAILSCALE_IP:?}:9001/", --mining-cookie-file, /run/secrets/mining_cookie,
       --reward-address, "0000000000000000000000000000000000000000000000000000000000000002", --threads, "1", --status-secs, "60"]
 
 # A fixed bridge name: the miner host's firewall (deploy/firewall/miner-host.sh) lets this bridge
