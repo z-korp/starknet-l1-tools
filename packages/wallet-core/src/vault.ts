@@ -2,7 +2,7 @@ import { fromHex, toHex } from "./hex.ts";
 
 /**
  * What the wallet stores: the 24-word phrase, encrypted with AES-256-GCM under a key derived from
- * the password by PBKDF2-SHA-256. Everything else (per-network seeds, keys) is re-derived on unlock.
+ * the password by PBKDF2-SHA-256. Everything else (seeds, keys) is re-derived on unlock.
  */
 export interface VaultFile {
   v: 1;

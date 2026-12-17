@@ -11,7 +11,9 @@ docker run --rm --entrypoint sh -e CARGO_BUILD_JOBS=4 -v "$upstream:/src" -v "$o
     set -e
     apt-get -qq update >/dev/null && apt-get -qq install -y curl >/dev/null
     rustup target add wasm32-unknown-unknown >/dev/null
-    curl -sSfL https://github.com/rustwasm/wasm-pack/releases/download/v0.13.1/wasm-pack-v0.13.1-x86_64-unknown-linux-musl.tar.gz | tar xz -C /tmp
+    curl -sSfLo /tmp/wasm-pack.tgz https://github.com/rustwasm/wasm-pack/releases/download/v0.13.1/wasm-pack-v0.13.1-x86_64-unknown-linux-musl.tar.gz
+    echo "c539d91ccab2591a7e975bcf82c82e1911b03335c80aa83d67ad25ed2ad06539  /tmp/wasm-pack.tgz" | sha256sum -c -
+    tar xzf /tmp/wasm-pack.tgz -C /tmp
     /tmp/wasm-pack-v0.13.1-x86_64-unknown-linux-musl/wasm-pack build signer --target web --release --out-dir /tmp/pkg --no-pack
     cp /tmp/pkg/demo_wallet_signer.js /tmp/pkg/demo_wallet_signer.d.ts /tmp/pkg/demo_wallet_signer_bg.wasm /tmp/pkg/demo_wallet_signer_bg.wasm.d.ts /out/'
-sha256sum "$out/demo_wallet_signer_bg.wasm"
+cd "$out" && sha256sum demo_wallet_signer* | tee SHA256SUMS
