@@ -48,7 +48,9 @@ export default async function TxPage({ params }: { params: Promise<{ hash: strin
               <dt>Time</dt><dd>{utc(t.timestamp)}</dd>
               <dt>From</dt><dd><AddrLink address={t.sender} /></dd>
               <dt>Action</dt><dd>{ACTIONS[t.action]}</dd>
+              <dt>Version</dt><dd>{t.version}</dd>
               <dt>Nonce</dt><dd>{t.nonce}</dd>
+              {t.metadata && <><dt>Metadata</dt><dd className="mono">{t.metadata} <span className="note">(chosen by the sender, read by no rule)</span></dd></>}
               <dt>Amount sent</dt><dd>{amount(t.total_amount)}</dd>
               <dt>Max price / priority</dt><dd>{amount(t.price)} / {amount(t.priority)} per gas</dd>
               <dt>Base price in block</dt><dd>{amount(t.base_price)} per gas</dd>
