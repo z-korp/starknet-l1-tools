@@ -69,24 +69,28 @@ export function transaction(db: DatabaseSync, hash: string) {
 
 /**
  * The alerts that moved the delayed transfer `t`, or will when it comes due: those of the watchtowers its
- * sender names that end after its own release time, up to the last time a block moved it to. One raised
- * before the transfer already counts in that release time.
+ * sender names that end after its own release time and were raised by the last time a block moved it to: the
+ * alerts active when it came due. A moved transfer waits the step from its own request, so it can come due again a
+ * little before the alert ends. One raised before the transfer already counts in that release time.
  */
 function alertsHolding(db: DatabaseSync, t: Record<string, any>) {
   if (t.effect !== "delayed" || !t.canonical) return [];
   const moved = db
     .prepare("SELECT MAX(r.release_time) AS at FROM releases r JOIN blocks b ON b.hash = r.block_hash WHERE r.tx_hash = ? AND b.canonical = 1")
     .get(t.hash)!.at as number | null;
-  const until = t.delayed === "waiting" ? Number.MAX_SAFE_INTEGER : (moved ?? t.release_time);
+  const waiting = t.delayed === "waiting";
+  const until = waiting ? Number.MAX_SAFE_INTEGER : (moved ?? t.release_time);
+  // Settled without being moved: only an alert raised with its request can have counted, ending at its release time.
+  const lastEnd = waiting || moved !== null ? Number.MAX_SAFE_INTEGER : t.release_time;
   return db
     .prepare(
       `SELECT a.hash, a.sender AS watchtower, a.alert_level AS level, a.alert_expires_at AS expires_at
        FROM watched w JOIN txs a ON a.sender = w.watchtower JOIN blocks b ON b.hash = a.block_hash
-       WHERE w.account = ?1 AND b.canonical = 1 AND a.alert_expires_at BETWEEN ?2 AND ?3
+       WHERE w.account = ?1 AND b.canonical = 1 AND a.alert_expires_at BETWEEN ?2 AND ?5 AND b.timestamp <= ?3
          AND (a.alert_expires_at > ?2 OR a.height <= ?4)
        ORDER BY a.height DESC LIMIT 10`,
     )
-    .all(t.sender, t.release_time, until, t.height);
+    .all(t.sender, t.release_time, until, t.height, lastEnd);
 }
 
 /** The recipients of delayed transaction `hash` that its sender had not paid by its block; null until it is indexed. */

@@ -85,7 +85,8 @@ const moved = await until("the transfer pushed back", async () => {
   assert.equal(d?.state, "waiting");
   return d!.release_time > first && d;
 }, delay + 300);
-assert.equal(moved!.release_time, alert.expires_at);
+// It waits the alert's step from its own request (ledger_core `transfer_wait_seconds`), so a little less than the alert.
+assert.equal(moved!.release_time, first - delay + net.delay_params.alert_delays_seconds[alert.level - 1]);
 
 const held = moved!.release_time - first;
 say(`5. Pushed back by ${held} s. The owner cancels, with a config change that changes nothing else`);

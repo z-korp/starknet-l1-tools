@@ -313,14 +313,16 @@ test("a watchtower's alert: its level, the accounts that name it, the transfers 
   assert.deepEqual(q.newRecipients(db, h("d2")), [h("carol")]);
   assert.equal(q.newRecipients(db, h("nope")), null);
 
-  // d1 is moved to the alert's end, then paid; d2 is canceled before its time. A later alert held neither.
+  // d1 is moved, to the alert's step from its request, a little before the alert ends; then paid. d2 is canceled
+  // before its time. A later alert held neither.
   const more = chain("a", base[2], [[], [], [alertTx("al2", 1)]]);
   more[0].releases = [
-    { hash: h("d1"), sender: ALICE, outcome: "rescheduled", reason: null, release_time: T + 120 },
+    { hash: h("d1"), sender: ALICE, outcome: "rescheduled", reason: null, release_time: T + 117 },
     { hash: h("d2"), sender: ALICE, outcome: "dropped", reason: "canceled", release_time: null },
   ];
   more[1].releases = [{ hash: h("d1"), sender: ALICE, outcome: "released", reason: null, release_time: null }];
   tower = { nonce: 2, alert: { level: 2, raised_at: T + 200, expires_at: T + 800 } };
+  more[2].timestamp = T + 200;
   state.blocks = [...base, ...more.slice(0, 2)];
   alice = config([TOWER]);
   await syncOnce(db, node);
