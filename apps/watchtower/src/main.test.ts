@@ -13,7 +13,7 @@ initSignerSync({ module: readFileSync(new URL(import.meta.resolve("@zkorp/spq-wa
 const h = (n: number) => `0x${n.toString(16).padStart(64, "0")}`;
 const ACCOUNT = h(0xa);
 const network = {
-  network_id: 1, schemes: ["SLH-BLAKE2s-128s"], scheme: "SLH-BLAKE2s-128s", tx_format: "action_v1", block_interval_secs: 5,
+  network_id: 1, schemes: [2], tx_versions: [1], block_interval_secs: 5,
   delay_params: { min_transfer_delay_seconds: 180, max_transfer_delay_seconds: 172_800, alert_delays_seconds: [300, 600, 1200], watchtowers: [] as string[] },
 };
 const TOWER = fundedKey(network as unknown as NetworkInfo, 248).address;

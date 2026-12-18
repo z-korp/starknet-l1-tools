@@ -29,6 +29,7 @@ CREATE TABLE IF NOT EXISTS txs (
   block_hash TEXT NOT NULL REFERENCES blocks(hash),
   position INTEGER NOT NULL,
   sender TEXT NOT NULL,
+  version INTEGER NOT NULL,
   nonce INTEGER NOT NULL,
   price TEXT NOT NULL,
   priority TEXT NOT NULL,
@@ -44,6 +45,8 @@ CREATE TABLE IF NOT EXISTS txs (
   -- What an alert set on its watchtower's account, when the index saw it there: a block does not give it.
   alert_level INTEGER,
   alert_expires_at INTEGER,
+  -- 32 bytes the sender chose, as 0x hex; NULL for none.
+  metadata TEXT,
   PRIMARY KEY (hash, block_hash)
 );
 
@@ -128,8 +131,8 @@ export function openDb(path: string): DatabaseSync {
   db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
   // The index can always be rebuilt from the node, so an older layout is not migrated.
   const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((t) => t.name);
-  const declares = db.prepare("SELECT 1 FROM pragma_table_info('txs') WHERE name = 'definition'").get();
-  if (tables.includes("txs") && (!tables.includes("paid") || declares)) {
+  const column = (name: string) => db.prepare("SELECT 1 FROM pragma_table_info('txs') WHERE name = ?").get(name);
+  if (tables.includes("txs") && (!tables.includes("paid") || column("definition") || !column("metadata"))) {
     db.close();
     throw new Error(`${path} was written by an older version: remove it to index the chain again`);
   }

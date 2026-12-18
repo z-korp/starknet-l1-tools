@@ -97,30 +97,29 @@ export class WalletKey {
         return WalletKey.__wrap(ret[0]);
     }
     /**
-     * Funded account `index` of the devnet with network id `network`, under the signature
-     * scheme its standard names `scheme_name` (for example `SLH-BLAKE2s-128s`), whose blocks
-     * come every `block_interval_secs` seconds and whose transfer delays run from
-     * `min_transfer_delay_secs` to `max_transfer_delay_secs` with its requested policy.
+     * Funded account `index` of the devnet with network id `network` and signature
+     * schemes in the order reported by the node. Its initial policy depends on
+     * `block_interval_secs`, `min_transfer_delay_secs` and `max_transfer_delay_secs`.
      *
      * # Errors
      *
-     * An unknown scheme, a shortest transfer delay above the longest, or a longest above
-     * 365 days, which no network allows.
+     * An empty scheme list, unknown schemes, scheme tags that do not strictly
+     * increase, inverted delay bounds or a maximum delay of more than 365 days.
      * @param {bigint} network
      * @param {number} index
-     * @param {string} scheme_name
+     * @param {string[]} scheme_names
      * @param {bigint} block_interval_secs
      * @param {bigint} min_transfer_delay_secs
      * @param {bigint} max_transfer_delay_secs
      * @returns {WalletKey}
      */
-    static funded(network, index, scheme_name, block_interval_secs, min_transfer_delay_secs, max_transfer_delay_secs) {
+    static funded(network, index, scheme_names, block_interval_secs, min_transfer_delay_secs, max_transfer_delay_secs) {
         const val2 = BigInt.asIntN(64, network);
         const val3 = +index;
         const val4 = BigInt.asIntN(64, block_interval_secs);
         const val5 = BigInt.asIntN(64, min_transfer_delay_secs);
         const val6 = BigInt.asIntN(64, max_transfer_delay_secs);
-        const ptr0 = passStringToWasm0(scheme_name, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const ptr0 = passArrayJsValueToWasm0(scheme_names, wasm.__wbindgen_malloc);
         const len0 = WASM_VECTOR_LEN;
         const ret = wasm.walletkey_funded(val2, val3, ptr0, len0, val4, val5, val6);
         if (ret[2]) {
@@ -321,6 +320,14 @@ function __wbg_get_imports() {
             const ret = Error(getStringFromWasm0(arg0, arg1));
             return ret;
         },
+        __wbg___wbindgen_string_get_7ce8eee7fd327545: function(arg0, arg1) {
+            const obj = arg1;
+            const ret = typeof(obj) === 'string' ? obj : undefined;
+            var ptr1 = isLikeNone(ret) ? 0 : passStringToWasm0(ret, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            var len1 = WASM_VECTOR_LEN;
+            getDataViewMemory0().setInt32((arg0 >>> 0) + 4 * 1, len1, true);
+            getDataViewMemory0().setInt32((arg0 >>> 0) + 4 * 0, ptr1, true);
+        },
         __wbg___wbindgen_throw_4c88d8bf264fd984: function(arg0, arg1) {
             throw new Error(getStringFromWasm0(arg0, arg1));
         },
@@ -343,10 +350,24 @@ const WalletKeyFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_walletkey_free(ptr, 1));
 
+function addToExternrefTable0(obj) {
+    const idx = wasm.__externref_table_alloc();
+    wasm.__wbindgen_externrefs.set(idx, obj);
+    return idx;
+}
+
 function _assertClass(instance, klass) {
     if (!(instance instanceof klass)) {
         throw new Error(`expected instance of ${klass.name}`);
     }
+}
+
+let cachedDataViewMemory0 = null;
+function getDataViewMemory0() {
+    if (cachedDataViewMemory0 === null || cachedDataViewMemory0.buffer.detached === true || (cachedDataViewMemory0.buffer.detached === undefined && cachedDataViewMemory0.buffer !== wasm.memory.buffer)) {
+        cachedDataViewMemory0 = new DataView(wasm.memory.buffer);
+    }
+    return cachedDataViewMemory0;
 }
 
 function getStringFromWasm0(ptr, len) {
@@ -360,6 +381,20 @@ function getUint8ArrayMemory0() {
         cachedUint8ArrayMemory0 = new Uint8Array(wasm.memory.buffer);
     }
     return cachedUint8ArrayMemory0;
+}
+
+function isLikeNone(x) {
+    return x === undefined || x === null;
+}
+
+function passArrayJsValueToWasm0(array, malloc) {
+    const ptr = malloc(array.length * 4, 4) >>> 0;
+    for (let i = 0; i < array.length; i++) {
+        const add = addToExternrefTable0(array[i]);
+        getDataViewMemory0().setUint32(ptr + 4 * i, add, true);
+    }
+    WASM_VECTOR_LEN = array.length;
+    return ptr;
 }
 
 function passStringToWasm0(arg, malloc, realloc) {
@@ -439,6 +474,7 @@ function __wbg_finalize_init(instance, module) {
     wasmInstance = instance;
     wasm = instance.exports;
     wasmModule = module;
+    cachedDataViewMemory0 = null;
     cachedUint8ArrayMemory0 = null;
     wasm.__wbindgen_start();
     return wasm;

@@ -2,7 +2,7 @@
  * The upstream demo-wallet signer (`ledger_core` in WebAssembly), vendored in ../signer and
  * pinned: see ../signer/SOURCE.md. Signing takes 250 to 450 ms: call it from a Web Worker in a page.
  */
-import type { NetworkInfo } from "@zkorp/spq-client";
+import { schemeNames, type NetworkInfo } from "@zkorp/spq-client";
 import init, { initSync, WalletKey, seedLength, decodeTransaction } from "../signer/demo_wallet_signer.js";
 
 export { WalletKey, seedLength };
@@ -16,6 +16,8 @@ export interface TransferRequest {
   price: string;
   priority: string;
   transfers: { recipient: string; amount: string }[];
+  /** 32 bytes as `0x` and 64 hex digits, signed with the body and public; absent for none. */
+  metadata?: string;
 }
 
 export interface SignedTransfer {
@@ -48,16 +50,18 @@ export interface TransactionView {
   action: "transfers" | "change_definition" | "alert";
   transfers: { recipient: string; amount: string }[];
   signaturesVerify: boolean;
+  /** 32 bytes as `0x` hex, or null for none. */
+  metadata: string | null;
 }
 
 /**
  * The key of funded account `index` of a devnet. Its public seed makes it a faucet, not a secret. A network's
- * schemes take the indices in turn: with k of them, `index` is account ⌊index / k⌋ of scheme index mod k.
+ * schemes take the indices in turn: with k of them, `index` has scheme index mod k (the signer's `funded`).
  */
 export function fundedKey(net: NetworkInfo, index: number): WalletKey {
   const d = net.delay_params;
   return WalletKey.funded(
-    BigInt(net.network_id), Math.floor(index / net.schemes.length), net.schemes[index % net.schemes.length],
+    BigInt(net.network_id), index, schemeNames(net),
     BigInt(net.block_interval_secs), BigInt(d.min_transfer_delay_seconds), BigInt(d.max_transfer_delay_seconds),
   );
 }

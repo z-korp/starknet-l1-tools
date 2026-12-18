@@ -26,17 +26,16 @@ export class WalletKey {
      */
     static fromSeed(scheme_name: string, seed_hex: string): WalletKey;
     /**
-     * Funded account `index` of the devnet with network id `network`, under the signature
-     * scheme its standard names `scheme_name` (for example `SLH-BLAKE2s-128s`), whose blocks
-     * come every `block_interval_secs` seconds and whose transfer delays run from
-     * `min_transfer_delay_secs` to `max_transfer_delay_secs` with its requested policy.
+     * Funded account `index` of the devnet with network id `network` and signature
+     * schemes in the order reported by the node. Its initial policy depends on
+     * `block_interval_secs`, `min_transfer_delay_secs` and `max_transfer_delay_secs`.
      *
      * # Errors
      *
-     * An unknown scheme, a shortest transfer delay above the longest, or a longest above
-     * 365 days, which no network allows.
+     * An empty scheme list, unknown schemes, scheme tags that do not strictly
+     * increase, inverted delay bounds or a maximum delay of more than 365 days.
      */
-    static funded(network: bigint, index: number, scheme_name: string, block_interval_secs: bigint, min_transfer_delay_secs: bigint, max_transfer_delay_secs: bigint): WalletKey;
+    static funded(network: bigint, index: number, scheme_names: string[], block_interval_secs: bigint, min_transfer_delay_secs: bigint, max_transfer_delay_secs: bigint): WalletKey;
     /**
      * The cost of the action `request_json` (an `ActionRequest`) asks for, in the state
      * `context_json` (a `PreviewContext`) describes: an `ActionPreview` as JSON. Amounts are
@@ -107,11 +106,13 @@ export interface InitOutput {
     readonly walletkey_scheme: (a: number) => [number, number];
     readonly walletkey_setupChange: (a: number) => [number, number, number, number];
     readonly walletkey_signAction: (a: number, b: number, c: number) => [number, number, number, number];
-    readonly __wbindgen_externrefs: WebAssembly.Table;
     readonly __wbindgen_malloc: (a: number, b: number) => number;
     readonly __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;
     readonly __wbindgen_free: (a: number, b: number, c: number) => void;
+    readonly __wbindgen_externrefs: WebAssembly.Table;
     readonly __externref_table_dealloc: (a: number) => void;
+    readonly __externref_table_alloc: () => number;
+    readonly __externref_drop_slice: (a: number, b: number) => void;
     readonly __wbindgen_start: () => void;
 }
 

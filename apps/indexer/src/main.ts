@@ -1,5 +1,5 @@
 import { createServer } from "node:http";
-import { SpqClient, TX_FORMAT } from "@zkorp/spq-client";
+import { SpqClient, unsupported } from "@zkorp/spq-client";
 import { openDb } from "./db.ts";
 import { syncOnce, ChainMoved, BATCH } from "./sync.ts";
 import { route } from "./api.ts";
@@ -20,8 +20,8 @@ async function loop() {
   for (;;) {
     try {
       if (!formatChecked) {
-        const { tx_format } = await node.network();
-        if (tx_format !== TX_FORMAT) throw new Error(`the node's tx_format is "${tx_format}", not "${TX_FORMAT}"`);
+        const why = unsupported(await node.network());
+        if (why) throw new Error(why);
         formatChecked = true;
       }
       const r = await syncOnce(db, node, START_HEIGHT);

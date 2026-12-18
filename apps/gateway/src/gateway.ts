@@ -59,12 +59,13 @@ export function readTransaction(hex: string): TransactionView | null {
 /**
  * Why a transaction from a funded (public-key) account is not an acceptable faucet payment, or
  * null. The keys are public, so the gateway bounds everything the sender can lose, fees included:
- * one transfer signed by the account alone, no config change (it could lock the account), no alert
+ * one transfer signed by the account alone and without metadata, no config change (it could lock the account), no alert
  * (three funded accounts are the devnet's watchtowers), a price near the base price, a small
  * priority, and amount + worst-case gas × price under the cap.
  */
 export function faucetRefusal(t: TransactionView, nextBasePrice: bigint, cfg: Config["faucet"]): string | null {
   if (t.action !== "transfers" || t.transfers.length !== 1 || t.signerSet !== "owner") return "one transfer, signed by the account alone";
+  if (t.metadata !== null) return "no metadata";
   const amount = BigInt(t.transfers[0].amount);
   const price = BigInt(t.price);
   if (amount > cfg.maxAmount) return `at most ${cfg.maxAmount} per transaction`;

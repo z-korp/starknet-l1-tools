@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { Worker } from "node:worker_threads";
-import { SpqClient, TX_FORMAT } from "@zkorp/spq-client";
+import { SpqClient, unsupported } from "@zkorp/spq-client";
 import { initSignerSync } from "@zkorp/spq-wallet-core/signer";
 import { createGatewayServer, createHandler, type Config } from "./gateway.ts";
 
@@ -13,7 +13,8 @@ const net = await (async () => {
   for (;;) {
     try {
       const n = await node.network();
-      if (n.tx_format !== TX_FORMAT) throw new Error(`the node's tx_format is "${n.tx_format}", not "${TX_FORMAT}"`);
+      const why = unsupported(n);
+      if (why) throw new Error(why);
       return n;
     } catch (e) {
       console.error("waiting for the node:", e instanceof Error ? e.message : e);

@@ -17,8 +17,8 @@ function fill(db: DatabaseSync, n: number, effect = "paid") {
       tx_count, burned, priority_fees, canonical, seen_at) VALUES (?, ?, ?, ?, 0, '1', ?, ?, 1, '0', '0', 1, 0)`,
   );
   const txr = db.prepare(
-    `INSERT INTO txs (hash, block_hash, position, sender, nonce, price, priority, action, effect, total_amount, gas, min_gas,
-      fee_burned, fee_priority, height) VALUES (?, ?, 0, ?, 0, '1', '1', 'transfers', '${effect}', '16', 0, 0, NULL, NULL, ?)`,
+    `INSERT INTO txs (hash, block_hash, position, sender, version, nonce, price, priority, action, effect, total_amount, gas, min_gas,
+      fee_burned, fee_priority, height) VALUES (?, ?, 0, ?, 1, 0, '1', '1', 'transfers', '${effect}', '16', 0, 0, NULL, NULL, ?)`,
   );
   const tr = db.prepare("INSERT INTO transfers (tx_hash, block_hash, idx, recipient, amount, height) VALUES (?, ?, ?, ?, '1', ?)");
   tx(db, () => {
@@ -61,11 +61,12 @@ test("regression: an account's page costs the page, not the account's history", 
 
 test("an index of an older layout is refused, not mixed with the new one", () => {
   const path = `${process.env.TEMP ?? "/tmp"}/idx-old-${process.pid}.db`;
-  for (const missing of ["watched", "paid", "nothing"]) {
+  for (const missing of ["watched", "paid", "definition", "metadata"]) {
     openDb(path).close();
     const old = new DatabaseSync(path);
-    // The last one had every table, and what each transaction declared.
-    if (missing === "nothing") old.exec("ALTER TABLE txs ADD COLUMN definition TEXT");
+    // One had every table, and what each transaction declared; the last had no metadata.
+    if (missing === "definition") old.exec("ALTER TABLE txs ADD COLUMN definition TEXT");
+    else if (missing === "metadata") old.exec("ALTER TABLE txs DROP COLUMN metadata");
     else old.exec(`DROP TABLE paid; ${missing === "watched" ? "DROP TABLE watched" : ""}`);
     old.close();
     assert.throws(() => openDb(path), /older version.*remove it/, missing);
@@ -100,8 +101,8 @@ test("storing a block costs the block, not what its recipients have waiting", as
   fill(db, 20_000, "delayed"); // all to one address that has no record yet
   const transfers = Array.from({ length: 16 }, () => ({ recipient: VICTIM as Hex, amount: "1" }));
   const txs = Array.from({ length: 5 }, (_, i): TxBody => ({
-    hash: h("f", i) as Hex, sender: h("ee", i) as Hex, nonce: 1, price: "1", priority: "0", action: "transfers", transfers,
-    effect: "delayed", release_time: 1,
+    hash: h("f", i) as Hex, sender: h("ee", i) as Hex, version: 1, nonce: 1, price: "1", priority: "0", action: "transfers", transfers,
+    effect: "delayed", release_time: 1, metadata: null,
   }));
   const top: Block = {
     hash: h("b", 20_000) as Hex, height: 20_000, parent_hash: h("b", 19_999) as Hex, timestamp: 20_000, gas: 1_000_000, base_price: "1",

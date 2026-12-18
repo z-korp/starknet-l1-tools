@@ -116,9 +116,9 @@ function storeBlock(db: DatabaseSync, block: Block) {
     block.tx_list_commitment, block.tx_hashes.length, (BigInt(block.base_price) * BigInt(block.gas)).toString(), now(),
   );
   const insertTx = db.prepare(
-    `INSERT INTO txs (hash, block_hash, position, sender, nonce, price, priority, action, effect,
-       release_time, total_amount, gas, min_gas, fee_burned, fee_priority, height)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO txs (hash, block_hash, position, sender, version, nonce, price, priority, action, effect,
+       release_time, total_amount, gas, min_gas, fee_burned, fee_priority, height, metadata)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   );
   const insertTransfer = db.prepare("INSERT INTO transfers (tx_hash, block_hash, idx, recipient, amount, height) VALUES (?, ?, ?, ?, ?, ?)");
   txs.forEach((t, position) => {
@@ -128,8 +128,8 @@ function storeBlock(db: DatabaseSync, block: Block) {
     else if (priorityTotal !== null) priorityTotal += fees.priority;
     const total = t.transfers.reduce((s, x) => s + BigInt(x.amount), 0n);
     insertTx.run(
-      t.hash, block.hash, position, t.sender, t.nonce, t.price, t.priority, t.action, t.effect,
-      t.release_time, total.toString(), gas, leastGas(block, position), fees?.burned.toString() ?? null, fees?.priority.toString() ?? null, block.height,
+      t.hash, block.hash, position, t.sender, t.version, t.nonce, t.price, t.priority, t.action, t.effect,
+      t.release_time, total.toString(), gas, leastGas(block, position), fees?.burned.toString() ?? null, fees?.priority.toString() ?? null, block.height, t.metadata,
     );
     t.transfers.forEach((x, idx) => insertTransfer.run(t.hash, block.hash, idx, x.recipient, x.amount, block.height));
   });
@@ -167,6 +167,7 @@ function leastGas(block: Block, position: number): number {
     transfers: t.transfers.length,
     signatures: Number(owner !== null) + Number(guardian !== null),
     delayed: t.effect === "delayed",
+    metadata: t.metadata !== null,
   });
 }
 

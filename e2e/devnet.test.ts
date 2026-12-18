@@ -10,7 +10,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { SpqClient, TX_FORMAT, idleAccount, type Hex } from "@zkorp/spq-client";
+import { SpqClient, idleAccount, schemeNames, unsupported, type Hex } from "@zkorp/spq-client";
 import { WalletKey, fundedKey, initSignerSync, signTransfer } from "@zkorp/spq-wallet-core/signer";
 
 const RPC = process.env.SPQ_RPC_URL ?? "http://127.0.0.1:9545/v0";
@@ -60,8 +60,8 @@ after(() => children.forEach((c) => c.kill()));
 
 test("faucet, transfer, and both in the explorer", async () => {
   const net = await client.network();
-  assert.equal(net.tx_format, TX_FORMAT);
-  const user = WalletKey.fromSeed(net.scheme, "0x" + Buffer.from(crypto.getRandomValues(new Uint8Array(48))).toString("hex"));
+  assert.equal(unsupported(net), null);
+  const user = WalletKey.fromSeed(schemeNames(net)[0], "0x" + Buffer.from(crypto.getRandomValues(new Uint8Array(48))).toString("hex"));
   const address = user.address as Hex;
 
   // The faucet, as the wallet calls it: an idle funded account with no guardian.
@@ -76,15 +76,16 @@ test("faucet, transfer, and both in the explorer", async () => {
   assert.equal((await client.account(address)).balance, "900000000");
 
   const recipient = `0x${Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("hex")}` as Hex;
+  const metadata = "0x" + "e2".repeat(32);
   const sent = await client.submitTransaction(signTransfer(user, {
-    network: net.network_id, nonce: 0, price: await price(), priority: "1", transfers: [{ recipient, amount: "123456789" }],
+    network: net.network_id, nonce: 0, price: await price(), priority: "1", transfers: [{ recipient, amount: "123456789" }], metadata,
   }).raw as Hex);
   const { height } = await included(sent.hash);
   assert.equal((await client.account(recipient)).balance, "123456789");
   await indexed(sent.hash);
 
   const tx = await page(`/tx/${sent.hash}`);
-  for (const text of [`/account/${address}`, "123,456,789", "included · depth", "paid in its block"]) assert.ok(tx.includes(text), `tx page: ${text}`);
+  for (const text of [`/account/${address}`, "123,456,789", "included · depth", "paid in its block", metadata, "<dt>Version</dt><dd>1</dd>"]) assert.ok(tx.includes(text), `tx page: ${text}`);
   const sender = await page(`/account/${address}`);
   for (const text of ["1 of 1", "No active alert", "900,000,000", "123,456,789"]) assert.ok(sender.includes(text), `account page: ${text}`);
   assert.ok((await page(`/account/${recipient}`)).includes("1 of 1"), "recipient's page");

@@ -7,7 +7,7 @@ import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import assert from "node:assert/strict";
-import { SpqClient, idleAccount, type Hex, type TxStatus } from "@zkorp/spq-client";
+import { SpqClient, idleAccount, schemeNames, type Hex, type TxStatus } from "@zkorp/spq-client";
 import { WalletKey, fundedKey, initSignerSync } from "@zkorp/spq-wallet-core/signer";
 
 const EXPLORER = process.env.EXPLORER_URL ?? "http://localhost:3000";
@@ -52,7 +52,7 @@ const service = spawn(process.execPath, [join(import.meta.dirname, "main.ts"), "
 });
 process.on("exit", () => service.kill());
 
-const owner = WalletKey.fromSeed(net.scheme, random(48));
+const owner = WalletKey.fromSeed(schemeNames(net)[0], random(48));
 const address = owner.address as Hex;
 const payers = [254, 246, 244, 242].map((i) => fundedKey(net, i));
 const payer = await until("an idle funded account", () => idleAccount(node, payers.map((k) => k.address as Hex)));

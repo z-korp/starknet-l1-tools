@@ -68,18 +68,23 @@ test("the seed gives a signer key whose address is stable", async () => {
   assert.equal(view.sender, key.address);
   assert.equal(view.signaturesVerify, true);
   assert.deepEqual(view.transfers, request.transfers);
-  // The kind byte, the 135-byte body, the signer set's byte, then the scheme, the key and the signature.
-  assert.equal(signed.transactionBytes, 1 + 135 + 1 + 1 + 32 + 7856);
+  // The 133-byte body (no metadata), the signer set's byte, then the scheme, the key and the signature.
+  assert.equal(signed.transactionBytes, 133 + 1 + 1 + 32 + 7856);
+  assert.equal(view.metadata, null);
   // Our gas schedule is the signer's, and a first transaction costs what a later one does.
   const first = { ...request, nonce: 0 };
   const gas = { action: "transfers" as const, transfers: 1, signatures: 1, delayed: false };
   assert.equal(preview(key, request, [], "1", "1000000").gas, txGas(gas));
   assert.equal(preview(key, first, [recipient], "1", "1000000").gas, txGas(gas, 1));
+  // Metadata is signed with the body and charged as its 32 bytes.
+  const metadata = "0x" + "5a".repeat(32);
+  assert.equal(decode(signTransfer(key, { ...request, metadata }).raw).metadata, metadata);
+  assert.equal(preview(key, { ...request, metadata }, [], "1", "1000000").gas, txGas({ ...gas, metadata: true }));
 });
 
 test("funded accounts are the devnet's: checked against the whitelist a node answers", () => {
   const net = {
-    network_id: 1, schemes: ["SLH-BLAKE2s-128s"], block_interval_secs: 10,
+    network_id: 1, schemes: [2], block_interval_secs: 10,
     delay_params: { min_transfer_delay_seconds: 180, max_transfer_delay_seconds: 172_800 },
   } as NetworkInfo;
   // Of 256 funded accounts, the watchtowers spq_getNetwork lists are 248, 250 and 252.
@@ -87,7 +92,7 @@ test("funded accounts are the devnet's: checked against the whitelist a node ans
   assert.equal(fundedKey(net, 254).guardian, undefined);
   assert.equal(fundedKey(net, 255).guardian, fundedKey(net, 0).address);
   // Two schemes take the indices in turn.
-  const two = { ...net, schemes: ["SLH-DSA-SHA2-128s", "SLH-BLAKE2s-128s"] };
+  const two = { ...net, schemes: [1, 2] };
   assert.equal(fundedKey(two, 9).address, fundedKey(net, 4).address);
   assert.equal(fundedKey(two, 8).scheme, "SLH-DSA-SHA2-128s");
 });

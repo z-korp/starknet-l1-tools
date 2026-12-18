@@ -12,14 +12,14 @@ const BOB = h("bob");
 
 function tx(tag: string, sender: Hex, to: Hex, amount: string): TxBody {
   return {
-    hash: h(tag), sender, nonce: 1, price: "10", priority: "3", action: "transfers", transfers: [{ recipient: to, amount }],
-    effect: "paid", release_time: null,
+    hash: h(tag), version: 1, sender, nonce: 1, price: "10", priority: "3", action: "transfers", transfers: [{ recipient: to, amount }],
+    effect: "paid", release_time: null, metadata: null,
   };
 }
 /** The same transfer from an account with a delay: queued, to be released by a later block. */
 const delayed = (tag: string, sender: Hex, to: Hex, amount: string): TxBody => ({ ...tx(tag, sender, to, amount), effect: "delayed", release_time: 1_700_000_180 });
 const gasOf = (t: TxBody) =>
-  txGas({ action: t.action, transfers: t.transfers.length, signatures: 1, delayed: t.effect === "delayed" });
+  txGas({ action: t.action, transfers: t.transfers.length, signatures: 1, delayed: t.effect === "delayed", metadata: t.metadata !== null });
 
 /** A chain of blocks over `parent`, one per entry of `txsPerBlock`, tagged so branches differ. */
 function chain(branch: string, parent: Block | null, txsPerBlock: TxBody[][]): Block[] {
@@ -120,10 +120,19 @@ test("a step that finds the chain unchanged does nothing; fees are split exactly
   await syncOnce(db, node);
   assert.deepEqual(await syncOnce(db, node), { added: 0, dropped: 0, tip: { hash: blocks[1].hash, height: 1 } });
   const t1 = q.transaction(db, h("t1")) as any;
-  // gas 53160, base 4 burned; priority min(3, 10-4) = 3 to the producer.
-  assert.equal(t1.gas, 53_160);
-  assert.equal(t1.fee_burned, String(53_160 * 4));
-  assert.equal(t1.fee_priority, String(53_160 * 3));
+  // gas 53128, base 4 burned; priority min(3, 10-4) = 3 to the producer.
+  assert.equal(t1.gas, 53_128);
+  assert.equal(t1.fee_burned, String(53_128 * 4));
+  assert.equal(t1.fee_priority, String(53_128 * 3));
+});
+
+test("a transaction's version and metadata are kept, and its metadata is charged as body bytes", async () => {
+  const db = openDb(":memory:");
+  const metadata = `0x${"ab".repeat(32)}` as Hex;
+  const blocks = chain("a", null, [[{ ...tx("t1", ALICE, BOB, "5"), metadata }]]);
+  await syncOnce(db, fakeNode({ blocks }));
+  const t1 = q.transaction(db, h("t1")) as any;
+  assert.deepEqual([t1.version, t1.metadata, t1.gas], [1, metadata, 53_128 + 32 * 16]);
 });
 
 test("a record created in a block is charged to the one transaction that can have created it", async () => {
@@ -132,8 +141,8 @@ test("a record created in a block is charged to the one transaction that can hav
   const blocks = chain("a", null, [[tx("t1", ALICE, BOB, "5")], [tx("t2", ALICE, BOB, "1"), tx("t3", BOB, CAROL, "1")]]);
   blocks[1].gas += 20_000; // CAROL's record
   await syncOnce(db, fakeNode({ blocks }));
-  assert.equal((q.transaction(db, h("t2")) as any).gas, 53_160);
-  assert.equal((q.transaction(db, h("t3")) as any).gas, 73_160);
+  assert.equal((q.transaction(db, h("t2")) as any).gas, 53_128);
+  assert.equal((q.transaction(db, h("t3")) as any).gas, 73_128);
 });
 
 test("a delayed transfer is waiting until a canonical block releases or drops it", async () => {
@@ -149,7 +158,7 @@ test("a delayed transfer is waiting until a canonical block releases or drops it
   await syncOnce(db, node);
   const stateOf = (tag: string) => (q.transaction(db, h(tag)) as any).delayed;
   assert.deepEqual([stateOf("d1"), stateOf("d2")], ["waiting", "waiting"]);
-  assert.equal((q.transaction(db, h("d1")) as any).gas, 73_160); // the queue's row
+  assert.equal((q.transaction(db, h("d1")) as any).gas, 73_128); // the queue's row
 
   read.length = 0;
   const next = chain("a", base[1], [[], []]);
@@ -188,7 +197,7 @@ test("a config change's gas is the rest of its block when nothing else is unknow
   await syncOnce(db, fakeNode({ blocks: blocks.slice(0, 2) }));
   await syncOnce(db, fakeNode({ blocks }));
   const gas = (tag: string) => (q.transaction(db, h(tag)) as any).gas;
-  assert.equal(gas("t2"), 53_160);
+  assert.equal(gas("t2"), 53_128);
   assert.equal(gas("c1"), gasOf(change) + 9_000);
   assert.deepEqual([gas("c2"), gas("t3")], [null, null]); // the change's bytes or a record: never guessed
 });
@@ -247,12 +256,12 @@ test("a recipient's record follows the branch that created it", async () => {
   const node = { ...fake, batch: async (calls: Call[]) => calls[0].method === "spq_getAccount" ? calls.map(() => null) : fake.batch(calls) } as Node;
   await syncOnce(db, node);
   const gas = (tag: string) => (q.transaction(db, h(tag)) as any).gas;
-  assert.deepEqual([gas("t1"), gas("t2")], [53_160, 73_160]);
+  assert.deepEqual([gas("t1"), gas("t2")], [53_128, 73_128]);
   const b = chain("b", base[1], [[], [tx("t3", ALICE, CAROL, "1"), tx("t4", ALICE, BOB, "1")], []]);
   b[1].gas += 2 * GAS.recordCreate;
   state.blocks = [...base, ...b];
   await syncOnce(db, node);
-  assert.deepEqual([gas("t3"), gas("t4")], [73_160, 73_160]);
+  assert.deepEqual([gas("t3"), gas("t4")], [73_128, 73_128]);
 });
 
 test("whom a sender has paid follows the branch, whether paid at once or released", async () => {

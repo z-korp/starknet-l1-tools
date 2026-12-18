@@ -1,6 +1,6 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { SpqClient, RpcError, TX_FORMAT, isHash, idleAccount, type Account, type Hex, type NetworkInfo, type Tip } from "@zkorp/spq-client";
+import { SpqClient, RpcError, isHash, schemeNames, unsupported, idleAccount, type Account, type Hex, type NetworkInfo, type Tip } from "@zkorp/spq-client";
 import { newMnemonic, checkMnemonic, deriveSeed, sealVault, openVault, WrongPassword, type VaultFile } from "@zkorp/spq-wallet-core";
 import type { TransferPreview } from "@zkorp/spq-wallet-core/signer";
 import { Signer } from "@/lib/signer";
@@ -42,8 +42,9 @@ export function Wallet() {
   useEffect(() => {
     setVault(loadVault());
     node.network().then((n) => {
-      if (n.tx_format === TX_FORMAT) setNet(n);
-      else setNetError(`this node takes "${n.tx_format}" transactions, and this wallet signs "${TX_FORMAT}" ones`);
+      const why = unsupported(n);
+      if (why) setNetError(`this wallet cannot use this node: ${why}`);
+      else setNet(n);
     }, (e) => setNetError(`node unreachable (${RPC_URL}): ${e.message}`));
   }, []);
 
@@ -70,12 +71,13 @@ export function Wallet() {
     };
   }, [address, lock]);
 
-  /** Derives the key of the network's scheme from the phrase and hands only the seed to the worker. */
+  /** Derives the key of the network's first scheme from the phrase and hands only the seed to the worker. */
   const unlockWith = async (mnemonic: string) => {
     if (!net) throw new Error("unknown network");
-    const seed = await deriveSeed(mnemonic, { scheme: net.scheme, index: 0 });
+    const scheme = schemeNames(net)[0];
+    const seed = await deriveSeed(mnemonic, { scheme, index: 0 });
     const s = new Signer();
-    const { address } = await s.call<{ address: Hex }>({ op: "load", scheme: net.scheme, seed });
+    const { address } = await s.call<{ address: Hex }>({ op: "load", scheme, seed });
     signer.current = s;
     setAddress(address);
   };
@@ -87,7 +89,7 @@ export function Wallet() {
         <div className="bar">
           <span className="brand">zKorp Wallet · Starknet L1</span>
           <span className="network">
-            {net ? <>network <b>{net.network_id}</b> · {net.scheme} · genesis <span className="mono">{short(net.genesis_hash)}</span></> : netError ?? "connecting…"}
+            {net ? <>network <b>{net.network_id}</b> · {schemeNames(net)[0]} · genesis <span className="mono">{short(net.genesis_hash)}</span></> : netError ?? "connecting…"}
           </span>
           {address && <button className="secondary" onClick={lock}>Lock</button>}
         </div>

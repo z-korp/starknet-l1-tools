@@ -13,8 +13,26 @@ export interface TipRef {
   height: number;
 }
 
-/** The transaction format this client reads: the account design (`spq_getNetwork.tx_format`). */
-export const TX_FORMAT = "action_v1";
+/** The transaction version this client reads and its signer writes (`spq_getNetwork.tx_versions`). */
+export const TX_VERSION = 1;
+
+/** Signature schemes by wire ID (`spq_getNetwork.schemes`), named as the signer names them (ledger_core `SignatureScheme`). */
+export const SCHEME_NAMES: Readonly<Record<number, string>> = {
+  1: "SLH-DSA-SHA2-128s",
+  2: "SLH-BLAKE2s-128s",
+  3: "SLH-BLAKE2s-128f",
+  4: "SLH-DSA-SHA2-128f",
+};
+
+/** Why this client cannot work with the node of `net`, or null when it can. */
+export function unsupported(net: Pick<NetworkInfo, "schemes" | "tx_versions">): string | null {
+  if (!net.tx_versions?.includes(TX_VERSION)) return `the node takes transaction versions [${net.tx_versions}], not ${TX_VERSION}`;
+  const unknown = net.schemes.filter((id) => !SCHEME_NAMES[id]);
+  return unknown.length ? `the node names signature schemes this client does not know: [${unknown}]` : null;
+}
+
+/** The names of the network's schemes, in its order: what the signer takes. */
+export const schemeNames = (net: Pick<NetworkInfo, "schemes">) => net.schemes.map((id) => SCHEME_NAMES[id]);
 
 /** What the rules of delays, alerts and config changes read. Times in seconds. */
 export interface DelayParams {
@@ -22,7 +40,6 @@ export interface DelayParams {
   max_transfer_delay_seconds: number;
   max_owner_delay_seconds: number;
   max_recovery_delay_seconds: number;
-  time_grid_seconds: number;
   /** The delay of each alert level, level 1 first. */
   alert_delays_seconds: number[];
   /** The whitelist: the only accounts a config may name as watchtowers. */
@@ -36,11 +53,10 @@ export interface NetworkInfo {
   api_version: string;
   network_id: number;
   genesis_hash: Hex;
-  /** The signature schemes the network accepts, in tag order, at least one. */
-  schemes: string[];
-  /** The first of `schemes`. */
-  scheme: string;
-  tx_format: string;
+  /** The wire IDs of the signature schemes the network accepts, increasing, at least one (SCHEME_NAMES). */
+  schemes: number[];
+  /** The transaction versions the node accepts, increasing. */
+  tx_versions: number[];
   block_interval_secs: number;
   max_future_timestamp_secs: number;
   /** Of all the schemes together, which take them in turn (wallet-core `fundedKey`). */
@@ -132,6 +148,8 @@ export interface Transfer {
 
 export interface TxBody {
   hash: Hex;
+  /** The version its signed body encodes. */
+  version: number;
   sender: Hex;
   nonce: number;
   price: Decimal;
@@ -141,6 +159,8 @@ export interface TxBody {
   /** What the block did with a transfer; `null` for another action or off the current chain. */
   effect: "paid" | "delayed" | null;
   release_time: number | null;
+  /** 32 bytes its sender chose, which no rule reads; `null` for none. */
+  metadata: Hex | null;
 }
 
 /** What a block's release phase did with one delayed transfer. */
@@ -355,8 +375,9 @@ export const GAS = {
   bodyByte: 16,
   recordCreate: 20_000,
   delayedRow: 20_000,
-  /** The body without its action's payload. */
-  minBodyBytes: 83,
+  /** The body without its action's payload, and with the byte that says it has no metadata. */
+  minBodyBytes: 84,
+  metadataBytes: 32,
   transferBytes: 48,
 } as const;
 
@@ -366,6 +387,8 @@ export interface GasInputs {
   /** One, or two when the guardian signs too. */
   signatures: number;
   delayed: boolean;
+  /** Whether it carries metadata. */
+  metadata?: boolean;
 }
 
 /**
@@ -374,11 +397,11 @@ export interface GasInputs {
  * the change, whose bytes and resulting definition are charged too.
  */
 export function txGas(tx: GasInputs, createdRecords = 0): number {
-  const payloadBytes = { transfers: 4 + tx.transfers * GAS.transferBytes, change_definition: 7, alert: 1 }[tx.action];
+  const payloadBytes = { transfers: 1 + tx.transfers * GAS.transferBytes, change_definition: 7, alert: 1 }[tx.action];
   return (
     tx.signatures * GAS.signature +
     (1 + tx.transfers) * GAS.balanceChange +
-    (GAS.minBodyBytes + payloadBytes) * GAS.bodyByte +
+    (GAS.minBodyBytes + payloadBytes + (tx.metadata ? GAS.metadataBytes : 0)) * GAS.bodyByte +
     (tx.delayed ? GAS.delayedRow : 0) +
     createdRecords * GAS.recordCreate
   );

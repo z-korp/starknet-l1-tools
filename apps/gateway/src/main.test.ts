@@ -12,7 +12,7 @@ import { fundedKey, initSignerSync } from "@zkorp/spq-wallet-core/signer";
 
 initSignerSync({ module: readFileSync(new URL(import.meta.resolve("@zkorp/spq-wallet-core/signer.wasm"))) });
 const network = {
-  network_id: 1, schemes: ["SLH-BLAKE2s-128s"], tx_format: "action_v1", block_interval_secs: 10, funded_accounts: 6 as number | undefined,
+  network_id: 1, schemes: [2], tx_versions: [1], block_interval_secs: 10, funded_accounts: 6 as number | undefined,
   delay_params: { min_transfer_delay_seconds: 180, max_transfer_delay_seconds: 172_800, watchtowers: [] as string[] },
 };
 const tower = fundedKey(network as NetworkInfo, 2).address;

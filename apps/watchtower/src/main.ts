@@ -1,5 +1,5 @@
 import { readFileSync, writeFileSync } from "node:fs";
-import { SpqClient, TX_FORMAT, type Hex, type TxBody } from "@zkorp/spq-client";
+import { SpqClient, unsupported, type Hex, type TxBody } from "@zkorp/spq-client";
 import { examine, levelToRaise, type Limits } from "./rules.ts";
 
 const env = (name: string, d: number) => {
@@ -28,7 +28,8 @@ const node = new SpqClient(process.env.SPQ_RPC_URL ?? "http://127.0.0.1:9545/v0"
 const log = (...parts: string[]) => console.log([new Date().toISOString(), ...parts].join(" | "));
 
 const net = await node.network();
-if (net.tx_format !== TX_FORMAT) throw new Error(`the node's tx_format is "${net.tx_format}", not "${TX_FORMAT}"`);
+const why = unsupported(net);
+if (why) throw new Error(why);
 const me = (process.env.WATCHTOWER_ADDRESS ?? net.delay_params.watchtowers[0]) as Hex;
 if (!net.delay_params.watchtowers.includes(me)) throw new Error(`${me} is not on the network's watchtower list`);
 

@@ -62,13 +62,15 @@ test("idleAccount skips accounts that already have a transaction in the pool", a
 });
 
 test("txGas follows the node's schedule", () => {
-  // One transfer to an existing record: 50000 + 2*500 + (83+4+48)*16.
+  // One transfer to an existing record: 50000 + 2*500 + (84+1+48)*16.
   const transfer = { action: "transfers" as const, transfers: 1, signatures: 1, delayed: false };
-  assert.equal(txGas(transfer), 53_160);
-  assert.equal(txGas(transfer, 1), 73_160);
+  assert.equal(txGas(transfer), 53_128);
+  assert.equal(txGas(transfer, 1), 73_128);
   // Co-signed by the guardian and queued: a second signature and the queue's row.
-  assert.equal(txGas({ ...transfer, signatures: 2, delayed: true }), 123_160);
-  assert.equal(txGas({ ...transfer, action: "alert", transfers: 0 }), 50_000 + 500 + 84 * 16);
+  assert.equal(txGas({ ...transfer, signatures: 2, delayed: true }), 123_128);
+  assert.equal(txGas({ ...transfer, action: "alert", transfers: 0 }), 50_000 + 500 + 85 * 16);
+  // 32 bytes of metadata are charged as body bytes.
+  assert.equal(txGas({ ...transfer, metadata: true }), 53_128 + 32 * 16);
 });
 
 test("feeSplit caps the priority at price minus base", () => {
