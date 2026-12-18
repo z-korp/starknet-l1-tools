@@ -335,10 +335,10 @@ empty. Say so before doing it. It is a reset, so `SPQ_NETWORK` goes up ("Reset t
      With copies of the old volumes, leave `SPQ_NETWORK` as it was, and put them back before `up -d`.
 3. On the miner's host, with the **old** `.env`, which names the old node image: `up -d`.
 
-The firewall, the tunnel, the relays' ports and the tailnet rules do not change. In two trial runs
-of this move, with these limits and both hosts on one machine, the containers were up in 1 to 3 s, the RPC
-answered after 65 and 81 s (the API node's own start), and the gateway took transactions after 4 min 16 s and
-5 min 55 s. A slower server takes longer. Announce 10 minutes of outage, 30 if something needs a look.
+The firewall, the tunnel, the relays' ports and the tailnet rules do not change. In trial runs
+(two of the previous move, one of this one), with these limits and both hosts on one machine, the containers were up
+in 1 to 3 s, the RPC answered after 65 to 81 s (the API node's own start), and the gateway took transactions after
+4 min 16 s to 5 min 55 s. A slower server takes longer. Announce 10 minutes of outage, 30 if something needs a look.
 
 ## Move from `devnet-2026-12-15` to `devnet-2026-12-16`: the chain stays
 
