@@ -4,7 +4,7 @@ A block explorer, an indexer, a typed TypeScript client and a devnet web wallet 
 [Starknet L1](https://github.com/starkware-libs/starknet-l1), StarkWare's post-quantum base layer.
 
 **Status: devnet only, not audited.** Built and tested against local devnets of `starkware-libs/starknet-l1` at
-commit [`394f72f`](https://github.com/starkware-libs/starknet-l1/commit/394f72f) (`tx_format: "action_v1"`); the node's API and formats
+commit [`ab3dfac`](https://github.com/starkware-libs/starknet-l1/commit/ab3dfac) (transaction version 1); the node's API and formats
 change upstream, and we follow them by hand. The wallet holds devnet keys only: do not use it with anything of
 value.
 
@@ -19,7 +19,7 @@ value.
 | `packages/client` | Typed client for the node's six JSON-RPC methods (`spq_*`): batches, named errors, and the node's gas schedule (`txGas`, `feeSplit`). No dependencies. |
 | `apps/indexer` | Follows the chain from the tip, handles reorgs (orphaned blocks are kept and flagged), stores blocks, transactions, transfers, balances and reorgs in SQLite (`node:sqlite`), and serves an HTTP API (`/api/...`). |
 | `apps/explorer` | Next.js explorer: latest blocks, block, transaction and account pages with history, search by height, hash or address, a network banner, and the reorgs the indexer saw. |
-| `packages/wallet-core` | Wallet core: 24-word phrase to a 48-byte seed by upstream's [shared derivation](https://github.com/starkware-libs/starknet-l1/blob/394f72f/docs/WALLET_KEY_DERIVATION.md), held to its test vectors, encrypted vault (AES-256-GCM, PBKDF2 600,000), and the upstream signer in WebAssembly, pinned (`signer/SOURCE.md`). |
+| `packages/wallet-core` | Wallet core: 24-word phrase to a 48-byte seed by upstream's [shared derivation](https://github.com/starkware-libs/starknet-l1/blob/ab3dfac/docs/WALLET_KEY_DERIVATION.md), held to its test vectors, encrypted vault (AES-256-GCM, PBKDF2 600,000), and the upstream signer in WebAssembly, pinned (`signer/SOURCE.md`). |
 | `apps/wallet` | Devnet web wallet v0.1: create or import, lock, balance, history from the indexer, send with a fee preview, tracking to 6 blocks deep, devnet faucet. |
 | `apps/gateway` | The public RPC entry: only the six `spq_*` methods, bounded bodies and batches, per-IP rate limits, a capped devnet faucet, read-only indexer routes. |
 | `apps/watchtower` | Demonstration watchtower for a devnet: three detection rules, alerts (dry run by default), and a [scenario to replay](apps/watchtower/README.md). |
@@ -43,7 +43,7 @@ npm install
 
    ```bash
    git clone https://github.com/starkware-libs/starknet-l1 ../starknet-l1
-   git -C ../starknet-l1 checkout 394f72f
+   git -C ../starknet-l1 checkout ab3dfac
    docker build -f devnet/Dockerfile -t spq-devnet-local ../starknet-l1
    docker run -d --name spq-devnet -p 9545:9545 -e TX_SIMULATOR_ACCOUNTS=234 spq-devnet-local 3
    curl -s -H 'Content-Type: application/json' http://127.0.0.1:9545/v0 -d '{"jsonrpc":"2.0","id":1,"method":"spq_getTip"}'

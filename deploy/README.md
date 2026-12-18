@@ -263,33 +263,32 @@ The miners keep no chain data and need nothing: they take up the new chain by th
 
 ## Move to a node with another format: restart from genesis
 
-A node refuses a database written by an older format (`the storage has an incompatible format marker`, in its log),
-and the chain itself changes: another genesis, other addresses for the same keys. This is the case from upstream
-`e3c2130` (tag `devnet-2026-12-16`) to `394f72f` (`tx_format: "action_v1"`: no declaration in a transaction, an
-address is the hash of its key, another peer protocol and another database format). Nothing carries over: balances
-and history are gone, and old links in the explorer answer "not found". A wallet's recovery phrase still works but
-opens an empty account at a new address: the address is made another way, and so is the key, which now follows
-upstream's shared derivation. Say so before doing it.
+A node refuses a database written in another layout (in its log: `the storage has an incompatible format marker`,
+or `this build requires a fresh data directory`), and the chain itself changes. This is the case from upstream
+`394f72f` (tag `devnet-2026-12-17`) to `ab3dfac`: a transaction starts with its body, without the kind byte, a
+transfer count is one byte, a deadline is the exact second it falls on, a transaction may carry 32 bytes of
+metadata, and the database indexes a transaction's position. Nothing carries over: balances and history are gone,
+and old links in the explorer answer "not found". A wallet's recovery phrase still opens the same address, now
+empty. Say so before doing it. It is a reset, so `SPQ_NETWORK` goes up ("Reset the chain").
 
 **Before the outage** (the old chain keeps running):
 1. Run the `Images` workflow on the reviewed commit, load or pull the new images on the server, and the new
    node image on the miner's host ("Images"). The old images stay: they are the way back.
 2. On the server. The running containers do not change until the outage; until then, no `up -d`:
    ```bash
-   cp -pn deploy/.env deploy/.env.devnet-2026-12-16        # the way back: -n, so that doing this again keeps it
-   cp -pn deploy/images.lock deploy/images.lock.devnet-2026-12-16      # only if images are loaded by hand
+   cp -pn deploy/.env deploy/.env.devnet-2026-12-17        # the way back: -n, so that doing this again keeps it
+   cp -pn deploy/images.lock deploy/images.lock.devnet-2026-12-17      # only if images are loaded by hand
    git fetch --tags && git checkout <reviewed tag>
    ```
-3. In `deploy/.env`, put the six new `SPQ_*_IMAGE` lines, `SPQ_NODE_IMAGE` included, and put the new
-   `deploy/images.lock` in place. Nothing else changes there: for this move, `SPQ_NETWORK` stays too. Then
-   `sh deploy/preflight.sh deploy/.env [deploy/images.lock]`: 0 failed check(s).
-4. Copy the new `deploy/miner/` to the miner's host **beside** the old one, with a copy of the old `.env` where only
-   `SPQ_NODE_IMAGE` changes. The mining credential stays as it is, on both machines. The new files run the node image's
-   `spq-miner`, which the old image does not have; the old files run `spq-devnet miner`, which the new image does not
-   have: neither works with the other's image.
+3. In `deploy/.env`, put the six new `SPQ_*_IMAGE` lines, `SPQ_NODE_IMAGE` included, put the new
+   `deploy/images.lock` in place, and raise `SPQ_NETWORK` to a number this devnet never had. Nothing else changes.
+   Then `sh deploy/preflight.sh deploy/.env [deploy/images.lock]`: 0 failed check(s).
+4. On the miner's host, `deploy/miner/` is the same at both tags: put a copy of its `.env` beside it,
+   `deploy/miner/.env.new`, where only `SPQ_NODE_IMAGE` changes, to the new node image. The mining credential
+   stays as it is, on both machines.
 
 **The outage** starts here:
-1. On the miner's host, with the **old** files:
+1. On the miner's host, with the **old** `.env`:
    ```bash
    docker compose -f deploy/miner/compose.yml --env-file deploy/miner/.env --profile miner-host down
    ```
@@ -307,34 +306,34 @@ upstream's shared derivation. Say so before doing it.
    **If it stops on the way**, `up -d` included, fix the cause and run the whole command again: `-f` passes over the
    volumes already gone. `up -d` alone is not enough, it can leave services `Created`, not started. Once the new chain
    is in use, do not run it again: it would erase it.
-3. On the miner's host, with the new files:
+3. On the miner's host, with the new one:
    ```bash
-   docker compose -f deploy/miner/compose.yml --env-file deploy/miner/.env --profile miner-host up -d
+   docker compose -f deploy/miner/compose.yml --env-file deploy/miner/.env.new --profile miner-host up -d
    ```
 4. Check, in this order: in `docker logs spq-miner-miner-0-1` and `...-miner-1-1`, `proofs accepted` grows and
    `polls failed` does not (a few failures while the producers start are normal; `HttpStatus(401)` is a wrong
    password); the explorer's height grows and its blocks come from both producers (`0x…01`, `0x…02`);
    `/health` says `"submissions":true`; the wallet creates an account, gets coins from the faucet and sends some.
 
-**To go back** to `devnet-2026-12-16`:
-1. On the miner's host, with the new files if they were started: `docker compose ... --profile miner-host down`.
+**To go back** to `devnet-2026-12-17`:
+1. On the miner's host, if the new `.env` was started: `docker compose ... --env-file deploy/miner/.env.new --profile miner-host down`.
 2. On the server:
    ```bash
    docker compose -f deploy/compose.yml --env-file deploy/.env down --remove-orphans
-   git checkout devnet-2026-12-16
-   cp -p deploy/.env.devnet-2026-12-16 deploy/.env            # and deploy/images.lock, if images are loaded by hand
+   git checkout devnet-2026-12-17
+   cp -p deploy/.env.devnet-2026-12-17 deploy/.env            # and deploy/images.lock, if images are loaded by hand
    ```
    - **The volumes were not removed:** `docker compose -f deploy/compose.yml --env-file deploy/.env up -d`. The old chain
      goes on where it was.
    - **They were:** the old node refuses the new node's data, so the four volumes go a second time, and the old devnet
-     starts again from genesis. It is a reset: raise `SPQ_NETWORK` in `deploy/.env` first. Then:
+     starts again from genesis. It is a reset: first raise `SPQ_NETWORK` in `deploy/.env` to a number neither chain had. Then:
      ```bash
      sh deploy/preflight.sh deploy/.env deploy/images.lock \
        && docker volume rm -f spq-devnet_producer-0 spq-devnet_producer-1 spq-devnet_api spq-devnet_indexer \
        && docker compose -f deploy/compose.yml --env-file deploy/.env up -d
      ```
      With copies of the old volumes, leave `SPQ_NETWORK` as it was, and put them back before `up -d`.
-3. On the miner's host, with the **old** files, whose `.env` names the old node image: `up -d`.
+3. On the miner's host, with the **old** `.env`, which names the old node image: `up -d`.
 
 The firewall, the tunnel, the relays' ports and the tailnet rules do not change. In two trial runs
 of this move, with these limits and both hosts on one machine, the containers were up in 1 to 3 s, the RPC

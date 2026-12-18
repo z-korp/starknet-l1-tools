@@ -41,7 +41,7 @@ test("a node image built from another upstream commit is refused", { skip: !proc
   writeFileSync(join(dir, "empty"), "");
   for (const [label, want] of [
     [`LABEL org.opencontainers.image.revision=${commit}`, /^ok .*node image was built from/m],
-    ["LABEL org.opencontainers.image.revision=e3c2130fd740e218c4d786beef343193a3254c93", /^FAIL .*node image was built from upstream 'e3c2130/m],
+    ["LABEL org.opencontainers.image.revision=394f72fa921314a16971de754ad4e30bd4e31fa2", /^FAIL .*node image was built from upstream '394f72f/m],
     ["", /^FAIL .*node image was built from upstream 'unknown'/m], // the images of earlier tags
     [null, /^FAIL .*node image was built from upstream 'unknown'/m], // not loaded
   ] as const) {

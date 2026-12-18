@@ -9,7 +9,7 @@ const root = join(import.meta.dirname, "..");
 const ignored = (path: string) => spawnSync("git", ["check-ignore", "-q", path], { cwd: root }).status === 0;
 
 test("what the guide writes under deploy/ is ignored by git, so preflight still finds the tag's files", () => {
-  for (const f of [".env", ".env.devnet-2026-12-16", "images.lock.devnet-2026-12-16", ".env.previous", ".env.registry", "images.lock", "images.lock.previous", "miner/.env", "miner/.env.previous"]) {
+  for (const f of [".env", ".env.devnet-2026-12-17", "images.lock.devnet-2026-12-17", ".env.previous", ".env.registry", "images.lock", "images.lock.previous", "miner/.env", "miner/.env.new", "miner/.env.previous"]) {
     assert.ok(ignored(`deploy/${f}`), `deploy/${f} is not ignored`);
   }
   for (const f of [".env.example", "miner/.env.example", "compose.yml"]) assert.ok(!ignored(`deploy/${f}`), `deploy/${f} is ignored`);
