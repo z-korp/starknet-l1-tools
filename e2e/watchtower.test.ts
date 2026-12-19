@@ -54,7 +54,7 @@ test("the demonstration: an alert, a transfer pushed back, a cancellation, and a
   const towerPage = await page(EXPLORER_URL + tower);
   for (const text of ["alert level 2", "Accounts that name this watchtower", account]) assert.ok(towerPage.includes(text), `watchtower page: ${text}`);
   const held = await page(`${EXPLORER_URL}/tx/${suspicious}`);
-  for (const text of ["canceled by a config change", "Held by", "alert level 2 of watchtower", tower]) assert.ok(held.includes(text), `transfer page: ${text}`);
+  for (const text of ["canceled by a config change", "Possible alerts", "alert level 2 of watchtower", tower]) assert.ok(held.includes(text), `transfer page: ${text}`);
   assert.match(await page(EXPLORER_URL + account), /dropped/);
-  assert.ok(!(await page(`${EXPLORER_URL}/tx/${normal}`)).includes("Held by"), "the normal transfer was held by nothing");
+  assert.ok(!(await page(`${EXPLORER_URL}/tx/${normal}`)).includes("Possible alerts"), "the normal transfer was held by nothing");
 });

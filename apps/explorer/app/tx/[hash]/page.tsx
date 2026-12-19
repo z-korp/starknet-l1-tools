@@ -60,7 +60,7 @@ export default async function TxPage({ params }: { params: Promise<{ hash: strin
               <dt>Execution</dt><dd><Execution t={t} s={status} /></dd>
               {t.alerts.length > 0 && (
                 <>
-                  <dt>Held by</dt>
+                  <dt>Possible alerts</dt>
                   <dd>
                     {t.alerts.map((a: any) => (
                       <div key={a.hash}>alert level {a.level} of watchtower <AddrLink address={a.watchtower} />, until {utc(a.expires_at)} · <TxLink hash={a.hash} /></div>

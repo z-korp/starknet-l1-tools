@@ -113,7 +113,7 @@ docker exec -u 0 spq-devnet sh -c 'apt-get -qq update && apt-get -qq install -y 
 - Not exposed by the node API, so shown as such: the Bitcoin AuxPoW seal, work, the proven height, signatures.
 - Delayed transfers: waiting, released or dropped, the release time, and whether a watchtower's alert moved it.
 - On an account's page, its rules (delays, watchtowers, guardian, a pending change) and the alerts that hold it.
-- On a watchtower's page, the accounts that name it and its past alerts; on a delayed transfer's, the alerts that hold it.
+- On a watchtower's page, the accounts that name it and its past alerts; on a delayed transfer's, alerts that may have affected its schedule.
 - Not exposed by the node API either: the list of transfers an account has waiting, what a past config change
   changed, the level of a past alert (the indexer keeps the level of those it sees as they happen, not of older ones).
 

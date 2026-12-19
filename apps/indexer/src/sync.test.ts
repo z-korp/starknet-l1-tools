@@ -287,6 +287,36 @@ test("whom a sender has paid follows the branch, whether paid at once or release
   assert.deepEqual([fresh("q2"), fresh("q3"), fresh("q8")], [[], [], []]);
 });
 
+test("an alert after the last reschedule cannot explain that decision", async () => {
+  const db = openDb(":memory:");
+  const towers = [h("first"), h("second")];
+  const alert = (index: number): TxBody => ({
+    ...tx("alert" + index, towers[index], BOB, "0"), nonce: 0, action: "alert", transfers: [], effect: null,
+  });
+  const request = delayed("d", ALICE, BOB, "5");
+  const due = request.release_time!;
+  const blocks = chain("a", null, [[], [request], [alert(0)], [], [alert(1)], []]);
+  blocks[3].timestamp = due;
+  blocks[3].releases = [{ hash: request.hash, sender: ALICE, outcome: "rescheduled", reason: null, release_time: due + 120 }];
+  blocks[4].timestamp = due + 30;
+  blocks[5].timestamp = due + 120;
+  blocks[5].releases = [{ hash: request.hash, sender: ALICE, outcome: "released", reason: null, release_time: null }];
+  const state = { blocks: blocks.slice(0, 3) };
+  const fake = fakeNode(state);
+  const node = { ...fake, batch: async (calls: Call[]) => (await fake.batch(calls)).map((a, i) => {
+    const address = (calls[i].params as { address?: Hex }).address;
+    if (address === ALICE) return { ...(a as object), config: { in_force: { watchtowers: towers }, pending_change: null } };
+    if (!address || !towers.includes(address)) return a;
+    return { ...(a as object), nonce: 1, alert: { level: 1, expires_at: due + (address === towers[0] ? 122 : 330) } };
+  }) } as Node;
+  await syncOnce(db, node);
+  state.blocks = blocks;
+  await syncOnce(db, node);
+  const result = q.transaction(db, request.hash)!;
+  assert.deepEqual(result.alerts.map(a => a.hash), [h("alert0")]);
+  db.close();
+});
+
 test("a watchtower's alert: its level, the accounts that name it, the transfers it holds", async () => {
   const db = openDb(":memory:");
   const TOWER = h("tower");

@@ -210,9 +210,9 @@ export function createHandler(
       }
     }
     // A block's lists are the only large answers: one per request, and few at once.
-    const blocks = calls.filter((c) => (c as { method: string }).method === "spq_getBlock") as { params?: { bodies?: unknown; releases?: unknown } }[];
-    if (blocks.filter((c) => c.params?.bodies || c.params?.releases).length > 1) {
-      return rpcError(400, -32600, "at most one spq_getBlock with bodies or releases per batch");
+    const blocks = calls.filter((c) => (c as { method: string }).method === "spq_getBlock") as { params?: { bodies?: unknown; releases?: unknown; raw?: unknown } }[];
+    if (blocks.filter((c) => c.params?.bodies || c.params?.releases || c.params?.raw).length > 1) {
+      return rpcError(400, -32600, "at most one spq_getBlock with bodies, releases or raw per batch");
     }
     const leave = (blocks.length ? blockReads : requests).enter(client);
     if (!leave) return rpcError(503, -32603, "busy, try again", null, { "retry-after": "1" });

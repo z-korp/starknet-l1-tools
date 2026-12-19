@@ -1,6 +1,15 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { SpqClient, RpcError, MAX_BATCH, isTooLarge, txGas, feeSplit, idleAccount, type Hex } from "./index.ts";
+import { unsupported, SpqClient, RpcError, MAX_BATCH, isTooLarge, txGas, feeSplit, idleAccount, type Hex } from "./index.ts";
+
+test("scheme IDs must be known, nonempty, integral and strictly increasing", () => {
+  const check = (schemes: unknown) => unsupported({ tx_versions: [1], schemes: schemes as number[] });
+  for (const invalid of [undefined, null, {}, "1", [], ["1"], [true], [1.5], [0], [5], [1, 1], [3, 2], [1, 4, 3]]) {
+    assert.ok(check(invalid), JSON.stringify(invalid));
+  }
+  assert.equal(check([2]), null);
+  assert.equal(check([1, 3, 4]), null);
+});
 
 function fakeNode(handler: (req: any) => any) {
   const bodies: any[] = [];

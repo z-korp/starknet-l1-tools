@@ -317,6 +317,21 @@ test("a reader that leaves gives its place back", { timeout: 10_000 }, async () 
   g.close();
 });
 
+test("one block per batch may request raw data, bodies or releases", async (t) => {
+  const g = await start();
+  t.after(() => g.close());
+  const block = (id: number, flags: object) => call("spq_getBlock", { block_id: "latest", ...flags }, id);
+  const raw = block(1, { raw: true });
+  for (const flags of [{ raw: true }, { bodies: true }, { releases: true }]) {
+    assert.equal((await g.rpc([raw, block(2, flags)])).status, 400);
+  }
+  assert.equal((await g.rpc(Array.from({ length: 10 }, (_, i) => block(i, { raw: true })))).status, 400);
+  assert.equal(g.upstream.length, 0);
+  assert.equal((await g.rpc([raw, block(2, { raw: false })])).status, 200);
+  assert.equal((await g.rpc([block(1, { bodies: true, releases: true, raw: true }), block(2, {})])).status, 200);
+  assert.equal(g.upstream.length, 2);
+});
+
 test("each call of a batch counts against the rate limit, and a batch reads one block's lists at most", async () => {
   const g = await start();
   const ten = Array.from({ length: 10 }, (_, i) => call("spq_getTip", undefined, i));

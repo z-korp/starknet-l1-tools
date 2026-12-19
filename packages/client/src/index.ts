@@ -27,8 +27,15 @@ export const SCHEME_NAMES: Readonly<Record<number, string>> = {
 /** Why this client cannot work with the node of `net`, or null when it can. */
 export function unsupported(net: Pick<NetworkInfo, "schemes" | "tx_versions">): string | null {
   if (!net.tx_versions?.includes(TX_VERSION)) return `the node takes transaction versions [${net.tx_versions}], not ${TX_VERSION}`;
-  const unknown = net.schemes.filter((id) => !SCHEME_NAMES[id]);
-  return unknown.length ? `the node names signature schemes this client does not know: [${unknown}]` : null;
+  const ids = net.schemes;
+  if (!Array.isArray(ids) || !ids.length) return "the node must provide at least one signature scheme";
+  let previous = 0;
+  for (const id of ids) {
+    if (!Number.isInteger(id) || !Object.hasOwn(SCHEME_NAMES, id)) return "the node names an unknown signature scheme";
+    if (id <= previous) return "the node must list signature schemes in strictly increasing order";
+    previous = id;
+  }
+  return null;
 }
 
 /** The names of the network's schemes, in its order: what the signer takes. */
