@@ -1,0 +1,31 @@
+name: Build signer
+on:
+  push:
+    branches: [Cheelax/l1-port-817082f]
+    paths: [.github/workflows/signer.yml]
+permissions:
+  contents: read
+jobs:
+  signer:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: starkware-libs/starknet-l1
+          ref: 817082fa6a9047e166ee800d04ed3f48a55dfe6a
+          persist-credentials: false
+      - working-directory: devtools/demo-wallet
+        run: |
+          rustc --version
+          rustup target add wasm32-unknown-unknown
+          curl -sSfLo /tmp/wasm-pack.tgz https://github.com/rustwasm/wasm-pack/releases/download/v0.13.1/wasm-pack-v0.13.1-x86_64-unknown-linux-musl.tar.gz
+          echo "c539d91ccab2591a7e975bcf82c82e1911b03335c80aa83d67ad25ed2ad06539  /tmp/wasm-pack.tgz" | sha256sum -c -
+          tar xzf /tmp/wasm-pack.tgz -C /tmp
+          /tmp/wasm-pack-v0.13.1-x86_64-unknown-linux-musl/wasm-pack build signer --target web --release --out-dir /tmp/pkg --no-pack
+          cd /tmp/pkg && sha256sum demo_wallet_signer* | tee SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: signer
+          path: |
+            /tmp/pkg/demo_wallet_signer*
+            /tmp/pkg/SHA256SUMS
