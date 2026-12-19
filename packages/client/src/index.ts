@@ -136,6 +136,8 @@ export interface Transfer {
 }
 
 export interface TxBody {
+  /** Original index even when some bodies are unavailable. */
+  position?: number;
   hash: Hex;
   /** The version its signed body encodes. */
   version: number;
@@ -181,7 +183,7 @@ export interface Block {
   tx_entries?: { tx_hash: Hex; signer_keys_hash?: Hex; sender_signers?: { scheme_type: number; public_key: Hex }[]; guardian_signers?: { scheme_type: number; public_key: Hex }[] }[];
   tx_hashes: Hex[];
   signer_counts: number[];
-  /** Present when asked with `bodies: true`; `null` if the node does not hold every body. */
+  /** Available bodies in inclusion order. Compare length with tx_hashes for completeness. */
   transactions?: TxBody[] | null;
   /** Present when asked with `releases: true`; `null` for a block off the current chain. */
   releases?: Release[] | null;
@@ -304,11 +306,11 @@ function normalize(method: string, value: any, bodies: boolean) {
       return { ...header, tx_entries: entries, height: counter(value.height), timestamp: counter(value.timestamp), gas: counter(value.gas_used),
         tx_hashes: entries.map((e: any) => e.tx_hash),
         signer_counts: bodies ? entries.map((e: any) => e.sender_signers.length + e.guardian_signers.length) : [],
-        transactions: !bodies ? undefined : entries.some((e: any) => !e.body) ? null : entries.map(({ tx_hash, body, effect }: any) => ({
-          ...body, hash: tx_hash, nonce: counter(body.nonce), transfers: body.transfers ?? [],
+        transactions: !bodies ? undefined : entries.flatMap(({ tx_hash, body, effect }: any, position: number) => !body ? [] : [{
+          ...body, position, hash: tx_hash, nonce: counter(body.nonce), transfers: body.transfers ?? [],
           action: body.action === "transfer" ? "transfers" : body.action === "change_config" ? "change_definition" : body.action,
           effect: effect ?? null, release_time: null,
-        })),
+        }]),
         releases: value.releases?.map((r: any) => ({ hash: r.tx_hash, outcome: r.outcome === "accepted" ? "released" : "dropped", reason: null, release_time: null })) ?? value.releases };
     }
     default: return value;

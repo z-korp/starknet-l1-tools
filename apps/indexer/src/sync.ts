@@ -121,15 +121,16 @@ function storeBlock(db: DatabaseSync, block: Block) {
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   );
   const insertTransfer = db.prepare("INSERT INTO transfers (tx_hash, block_hash, idx, recipient, amount, height) VALUES (?, ?, ?, ?, ?, ?)");
-  txs.forEach((t, position) => {
-    const gas = gases[position];
+  txs.forEach((t, i) => {
+    const position = t.position ?? i;
+    const gas = gases[i];
     const fees = gas === null ? null : feeSplit(gas, t.price, t.priority, block.base_price);
     if (fees === null) priorityTotal = null;
     else if (priorityTotal !== null) priorityTotal += fees.priority;
     const total = t.transfers.reduce((s, x) => s + BigInt(x.amount), 0n);
     insertTx.run(
       t.hash, block.hash, position, t.sender, t.version, t.nonce, t.price, t.priority, t.action, t.effect,
-      t.release_time, total.toString(), gas, leastGas(block, position), fees?.burned.toString() ?? null, fees?.priority.toString() ?? null, block.height, t.metadata,
+      t.release_time, total.toString(), gas, leastGas(block, i), fees?.burned.toString() ?? null, fees?.priority.toString() ?? null, block.height, t.metadata,
     );
     if (t.level !== undefined) {
       db.prepare("UPDATE txs SET alert_level=?, alert_expires_at=? WHERE block_hash=? AND position=?")
@@ -158,7 +159,7 @@ function storeBlock(db: DatabaseSync, block: Block) {
   for (const r of block.releases ?? []) {
     if (r.sender && r.outcome === "released") for (const x of recipientsOf.all(r.hash)) pay(r.sender, x.recipient as string);
   }
-  if (block.transactions && priorityTotal !== null) {
+  if (block.transactions && txs.length === block.tx_hashes.length && priorityTotal !== null) {
     db.prepare("UPDATE blocks SET priority_fees = ? WHERE hash = ?").run(String(priorityTotal), block.hash);
   }
 }
@@ -172,7 +173,7 @@ function leastGas(block: Block, position: number): number {
   return txGas({
     action: t.action,
     transfers: t.transfers.length,
-    signatures: block.signer_counts[position],
+    signatures: block.signer_counts[t.position ?? position],
     policy: t.proposed_config,
     delayed: t.effect === "delayed",
     metadata: t.metadata !== null,
@@ -188,6 +189,7 @@ function leastGas(block: Block, position: number): number {
  */
 export function txGases(db: DatabaseSync, block: Block): (number | null)[] {
   const txs = block.transactions ?? [];
+  if (txs.length !== block.tx_hashes.length) return txs.map(() => null);
   const least = txs.map((_, i) => leastGas(block, i));
   const slack = block.gas - least.reduce((a, b) => a + b, 0);
   if (slack === 0) return least; // no record created: the common case

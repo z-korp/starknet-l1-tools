@@ -42,7 +42,7 @@ CREATE TABLE IF NOT EXISTS txs (
   fee_burned TEXT,
   fee_priority TEXT,
   height INTEGER,
-  -- What an alert set on its watchtower's account, when the index saw it there: a block does not give it.
+  -- Decoded alert tag and earliest lowering time. Persistent alerts do not expire.
   alert_level INTEGER,
   alert_expires_at INTEGER,
   -- 32 bytes the sender chose, as 0x hex; NULL for none.

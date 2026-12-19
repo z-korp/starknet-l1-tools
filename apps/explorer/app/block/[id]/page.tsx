@@ -42,6 +42,7 @@ export default async function BlockPage({ params }: { params: Promise<{ id: stri
       </section>
       <section className="card">
         <h2>Transactions</h2>
+        {b.transactions.length > 0 && b.transactions.length < b.tx_count && <p className="note">Some transaction bodies were unavailable.</p>}
         {b.transactions.length === 0 ? (
           <p className="note">{b.tx_count ? "The node did not hold the bodies of this block's transactions." : "No transactions."}</p>
         ) : (

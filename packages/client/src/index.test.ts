@@ -75,6 +75,24 @@ test("inclusion and releases use the same tip and decimal counters", async () =>
   assert.deepEqual([s.depth, s.delayed?.state, s.delayed?.block_hash], [3, "released", "0xcc"]);
 });
 
+test("partial blocks keep entry positions, signer counts and final releases", async () => {
+  const { client, bodies } = fakeNode(r => ({ id: r.id, result: {
+    height: "7", timestamp: "100", gas_used: "123000", difficulty_target: "0x12345678",
+    tx_entries: [
+      { tx_hash: "0xaa", sender_signers: [{}], guardian_signers: [], body: null },
+      { tx_hash: "0xbb", sender_signers: [{}], guardian_signers: [{}], effect: "delayed",
+        body: { action: "transfer", nonce: "3", triplet_index: 0, transfers: [{ recipient: "0xcc", amount: "1" }] } },
+    ],
+    releases: [{ tx_hash: "0xdd", outcome: "rejected" }],
+  } }));
+  const block = await client.call("spq_getBlock", { block_id: 7, bodies: true, releases: true });
+  assert.equal(bodies[0][0].params.block_id, "7");
+  assert.deepEqual(block?.tx_hashes, ["0xaa", "0xbb"]);
+  assert.deepEqual(block?.signer_counts, [1, 2]);
+  assert.deepEqual(block?.transactions?.map(t => [t.position, t.hash, t.nonce, t.effect]), [[1, "0xbb", 3, "delayed"]]);
+  assert.equal(block?.releases?.[0].outcome, "dropped");
+});
+
 test("unsafe counters fail instead of rounding", async () => {
   const { client } = fakeNode(r => ({ id: r.id, result: { height: "18446744073709551615", timestamp: "0" } }));
   await assert.rejects(client.tip(), RangeError);

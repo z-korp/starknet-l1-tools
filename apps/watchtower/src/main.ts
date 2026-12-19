@@ -156,6 +156,7 @@ for (;;) {
         next = Math.max(0, next - LOOK_BACK) - 1; // reorg: what it moved may not have been read
         continue;
       }
+      if (block.transactions.length < block.tx_hashes.length) log("INCOMPLETE", block.hash, "some transaction bodies unavailable");
       for (const tx of block.transactions) await read(tx, block.timestamp);
       last = block.hash;
     }

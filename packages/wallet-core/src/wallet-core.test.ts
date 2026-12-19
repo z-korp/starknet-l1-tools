@@ -100,6 +100,18 @@ test("funded accounts are the devnet's: checked against pinned addresses", () =>
   assert.equal(fundedKey(two, 8).scheme, "SLH-DSA-SHA2-128s");
 });
 
+test("the watcher policy costs the same as the WASM preview", () => {
+  const key = WalletKey.funded(1n, 248, ["SLH-BLAKE2s-128s"]);
+  const proposedConfig = { ...JSON.parse(key.setupChange()), thresholdAsWatcher: 1 };
+  const request = { network: 1, nonce: 0, price: "1", priority: "1", signingMode: "owner",
+    action: { kind: "changeConfig", tripletIndex: 0, proposedConfig } };
+  const context = { newRecipients: [], basePrice: "1", balance: "200000" };
+  const gas = JSON.parse(key.previewAction(JSON.stringify(request), JSON.stringify(context))).gas;
+  const policy = { keys: proposedConfig.keys, guardian: null, watchers: [], threshold_as_guardian: 1,
+    threshold_as_watcher: 1, transfer_triplets: proposedConfig.transferTriplets, change_config_triplets: proposedConfig.changeConfigTriplets };
+  assert.equal(txGas({ action: "change_definition", transfers: 0, signatures: 1, delayed: false, policy }), gas);
+});
+
 test("vault: round trip, wrong password, tampering, weak password", async () => {
   const file = await sealVault(PHRASE, "correct horse battery", 1_000);
   assert.ok(!JSON.stringify(file).includes(PHRASE.split(" ")[0]));
