@@ -96,7 +96,7 @@ const moved = await until("the transfer pushed back", async () => {
   assert.equal(d?.state, "waiting");
   return d!.release_time > first && d;
 }, delay + 300);
-// It waits the alert's step from its own request (ledger_core `transfer_wait_seconds`), so a little less than the alert.
+// The delay runs from the original transfer request (ledger_core release_decision).
 assert.equal(moved!.release_time, first - delay + DELAYS[alert.level]);
 
 const held = moved!.release_time - first;

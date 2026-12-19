@@ -1,6 +1,6 @@
 /**
  * The watchtower's demonstration end to end, against a running devnet with the defaults of README.md: about
- * ten minutes. Starts the indexer and the explorer, runs the demonstration, and reads it back in the pages.
+ * twenty minutes. Starts the indexer and the explorer, runs the demonstration, and reads it back in the pages.
  *   npm run build -w apps/explorer && npm run e2e:watchtower
  */
 import { after, test } from "node:test";
@@ -54,6 +54,10 @@ test("the demonstration: an alert, a transfer pushed back, a cancellation, and a
   for (const text of ["alert level 4", "Accounts that name this watchtower", account]) assert.ok(towerPage.includes(text), `watchtower page: ${text}`);
   const held = await page(`${EXPLORER_URL}/tx/${suspicious}`);
   for (const text of ["Watcher history", "alert level 4 of watchtower", tower]) assert.ok(held.includes(text), `transfer page: ${text}`);
-  assert.match(await page(EXPLORER_URL + account), /dropped/);
+  // Cancellation is visible to the indexer only once the config transaction is indexed.
+  for (let i = 0; !(await page(EXPLORER_URL + account)).includes("dropped"); i++) {
+    assert.ok(i < 60, "cancellation did not reach the account history");
+    await new Promise(r => setTimeout(r, 1000));
+  }
   assert.ok(!(await page(`${EXPLORER_URL}/tx/${normal}`)).includes("Watcher history"), "the normal transfer was held by nothing");
 });

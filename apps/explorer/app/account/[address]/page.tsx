@@ -12,7 +12,7 @@ function Config({ config }: { config: Account["config"] }) {
     <dl className="kv">
       {([["Transfer", c.transfer_triplets], ["Config change", c.change_config_triplets]] as const).map(([name, rows]) =>
         rows.map((row, i) => <div key={name + i}>
-          <dt>{name} #{i}</dt><dd>{row.owner_threshold} of {c.keys?.length ?? 1}{row.guardian_required && " + guardian"} ? {duration(DELAYS[row.delay])}</dd>
+          <dt>{name} #{i}</dt><dd>{row.owner_threshold} of {c.keys?.length ?? 1}{row.guardian_required && " + guardian"} &middot; {duration(DELAYS[row.delay])}</dd>
         </div>))}
       <dt>Guardian</dt><dd>{c.guardian ? <AddrLink address={c.guardian} /> : "none"}</dd>
       <dt>Watchtowers</dt><dd>{c.watchers.length ? c.watchers.map(w => <div key={w}><AddrLink address={w} /></div>) : "none"}</dd>
@@ -22,7 +22,7 @@ function Config({ config }: { config: Account["config"] }) {
 }
 
 /** The account's own alert (only a watchtower raises one), and those of the watchtowers it names. */
-function Alerts({ own, watchtowers, now }: { own: Account["alert"]; watchtowers: Account[]; now: number }) {
+function Alerts({ own, watchtowers }: { own: Account["alert"]; watchtowers: Account[] }) {
   const active = [
     ...(own ? [{ who: "This account", alert: own }] : []),
     ...watchtowers.flatMap((w) => (w.alert ? [{ who: <AddrLink address={w.address} />, alert: w.alert }] : [])),
@@ -60,10 +60,7 @@ export default async function AccountPage({
     indexer<any>(`account/${address}?limit=50${before ? `&before=${before}` : ""}`),
   ]);
   // An alert is its watchtower's own record: the accounts that name it wait on it.
-  const [tip, watchtowers] = await Promise.all([
-    live && maybe(node.tip()),
-    live?.config ? maybe(Promise.all(live.config.in_force.watchers.map((w) => node.account(w)))) : [],
-  ]);
+  const watchtowers = live?.config ? await maybe(Promise.all(live.config.in_force.watchers.map(w => node.account(w, live.tip.hash)))) : [];
   const clients = idx?.named_by.length ? await maybe(namedBy(address, idx.named_by)) : [];
   const history: any[] = idx?.history ?? [];
   const last = history.at(-1);
@@ -94,7 +91,7 @@ export default async function AccountPage({
         </section>
         <section className="card">
           <h2>Watchtower alerts</h2>
-          {live && tip && watchtowers ? <Alerts own={live.alert} watchtowers={watchtowers} now={tip.timestamp} /> : <p className="note">Node unreachable.</p>}
+          {live && watchtowers ? <Alerts own={live.alert} watchtowers={watchtowers} /> : <p className="note">Node unreachable.</p>}
         </section>
       </div>
       {idx?.named_by.length > 0 && clients?.length !== 0 && (
