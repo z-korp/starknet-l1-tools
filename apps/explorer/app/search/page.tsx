@@ -6,7 +6,7 @@ export default async function Search({ searchParams }: { searchParams: Promise<{
   const q = (await searchParams).q ?? "";
   const hit = q.trim() ? await indexer<{ kind: string; id: string } | null>(`search?q=${encodeURIComponent(q)}`) : null;
   if (hit?.kind === "account") {
-    // Not indexed: a transaction still in the pool is known to the node only.
+    // The node can be ahead of the index.
     const status = await maybe(node.transactionStatus(hit.id as Hex));
     if (status && status.status !== "unknown") redirect(`/tx/${hit.id}`);
   }

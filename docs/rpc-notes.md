@@ -1,3 +1,5 @@
+> Historical notes for the previous node. See [the 817082f port](upstream-817082f.md) for the current formats.
+
 # Starknet L1 node API: real answers
 
 Captured on 2026-12-18 from a local devnet built from `starkware-libs/starknet-l1` at commit

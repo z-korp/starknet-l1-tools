@@ -65,7 +65,7 @@ CREATE TABLE IF NOT EXISTS releases (
   block_hash TEXT NOT NULL REFERENCES blocks(hash),
   idx INTEGER NOT NULL,
   tx_hash TEXT NOT NULL,
-  sender TEXT NOT NULL,
+  sender TEXT,
   outcome TEXT NOT NULL,
   release_time INTEGER,
   PRIMARY KEY (block_hash, idx)

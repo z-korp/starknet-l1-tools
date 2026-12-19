@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { indexer } from "@/lib/data";
+import { indexer, maybe, node } from "@/lib/data";
 import { amount, utc, ago } from "@/lib/format";
 import { AddrLink, BlockLink, Canonical, Fee, NotExposed, TxLink } from "../../ui";
 
@@ -8,6 +8,7 @@ export default async function BlockPage({ params }: { params: Promise<{ id: stri
   const { id } = await params;
   const b = await indexer<any>(`block/${encodeURIComponent(id)}`);
   if (!b) notFound();
+  const live = await maybe(node.call("spq_getBlock", { block_id: b.hash, raw: true }));
   return (
     <>
       <section className="card">
@@ -24,7 +25,10 @@ export default async function BlockPage({ params }: { params: Promise<{ id: stri
           <dt>Priority fees</dt><dd><Fee value={b.priority_fees} /> <span className="note">(to the producer, with the block reward)</span></dd>
           <dt>Producer (reward address)</dt><dd><AddrLink address={b.reward_address} /></dd>
           <dt>Tx list commitment</dt><dd className="mono">{b.tx_list_commitment}</dd>
-          <dt>Bitcoin AuxPoW seal</dt><dd><NotExposed what="seal, work and target" /></dd>
+          <dt>Difficulty target</dt><dd className="mono">{live?.difficulty_target ?? "unavailable"}</dd>
+          <dt>Bitcoin AuxPoW seal</dt><dd>{live?.raw_aux_pow
+            ? <details><summary>Raw proof</summary><code style={{ overflowWrap: "anywhere" }}>{live.raw_aux_pow}</code></details>
+            : b.height ? "unavailable" : "genesis"}</dd>
           <dt>Proof coverage</dt><dd><NotExposed what="proven height" /></dd>
         </dl>
         {b.siblings.length > 0 && (

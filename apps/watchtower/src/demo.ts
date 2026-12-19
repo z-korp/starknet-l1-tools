@@ -7,7 +7,7 @@ import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import assert from "node:assert/strict";
-import { SpqClient, idleAccount, schemeNames, type Hex, type TxStatus } from "@zkorp/spq-client";
+import { DELAYS, SpqClient, idleAccount, schemeNames, type Hex, type TxStatus } from "@zkorp/spq-client";
 import { WalletKey, fundedKey, initSignerSync } from "@zkorp/spq-wallet-core/signer";
 
 const EXPLORER = process.env.EXPLORER_URL ?? "http://localhost:3000";
@@ -25,25 +25,32 @@ async function until<T>(what: string, read: () => Promise<T | null | undefined |
 
 initSignerSync({ module: readFileSync(new URL(import.meta.resolve("@zkorp/spq-wallet-core/signer.wasm"))) });
 const net = await node.network();
-const delay = net.delay_params.min_transfer_delay_seconds;
+const delay = DELAYS[1];
 
 /** Signs and sends `action`, and waits for its block. */
 async function send(key: WalletKey, action: object) {
   const [{ nonce }, tip] = await Promise.all([node.account(key.address as Hex), node.tip()]);
   const price = String(BigInt(tip.next_base_price) * 2n + 1n);
-  const { raw } = JSON.parse(key.signAction(JSON.stringify({ network: net.network_id, nonce, price, priority: "1", signerSet: "owner", action })));
+  const { raw } = JSON.parse(key.signAction(JSON.stringify({ network: net.network_id, nonce, price, priority: "1", signingMode: "owner", action })));
   const { hash } = await node.submitTransaction(raw);
   await until(`${hash} in a block`, async () => (await node.transactionStatus(hash)).status === "included", 180);
   return hash;
 }
-const pay = (recipient: Hex, amount: string) => ({ kind: "transfers", transfers: [{ recipient, amount }] });
+const pay = (recipient: Hex, amount: string) => ({ kind: "transfers", tripletIndex: 0, transfers: [{ recipient, amount }] });
 const delayed = async (hash: Hex) => ((await node.transactionStatus(hash)) as Extract<TxStatus, { status: "included" }>).delayed;
 
 // An alert left by an earlier run would hold this one's first transfer: take a watchtower that has none.
 const { timestamp } = await node.tip();
-const towers = await Promise.all(net.delay_params.watchtowers.map((w) => node.account(w)));
-const tower = towers.find(({ alert }) => !alert || alert.expires_at <= timestamp)?.address;
-if (!tower) throw new Error("every watchtower of this devnet has an active alert: wait for the first to expire");
+const keys = [248, 250, 252].map(i => fundedKey(net, i));
+const towers = await Promise.all(keys.map(k => node.account(k.address as Hex)));
+const index = towers.findIndex(a => !a.alert);
+if (index < 0) throw new Error("Every demo watcher already has a persistent alert");
+const tower = towers[index].address;
+if (towers[index].config.in_force.threshold_as_watcher !== 1) {
+  const proposedConfig = { ...JSON.parse(keys[index].setupChange()), thresholdAsWatcher: 1 };
+  await send(keys[index], { kind: "changeConfig", tripletIndex: 0, proposedConfig });
+}
+
 
 say(`The watchtower service starts, live: ${EXPLORER}/account/${tower}`);
 const service = spawn(process.execPath, [join(import.meta.dirname, "main.ts"), "--live"], {
@@ -57,7 +64,11 @@ const address = owner.address as Hex;
 const payers = [254, 246, 244, 242].map((i) => fundedKey(net, i));
 const payer = await until("an idle funded account", () => idleAccount(node, payers.map((k) => k.address as Hex)));
 await send(payers.find((k) => k.address === payer.address)!, pay(address, "1000000000"));
-await send(owner, { kind: "changeDefinition", change: { transferDelaySeconds: delay, ownerDelaySeconds: delay, watchtowers: [tower] } });
+const proposedConfig = JSON.parse(owner.setupChange());
+proposedConfig.transferTriplets[0].delay = 1;
+proposedConfig.watchers = [tower];
+const change = { kind: "changeConfig", tripletIndex: 0, proposedConfig };
+await send(owner, change);
 say(`1. An account with a transfer delay of ${delay} s names the watchtower: ${EXPLORER}/account/${address}`);
 
 const shop = random(32);
@@ -79,24 +90,18 @@ const alert = await until("the alert", async () => {
   const { alert } = await node.account(tower);
   return alert && alert.raised_at >= timestamp && alert;
 });
-say(`4. Alert level ${alert.level}, until ${new Date(alert.expires_at * 1000).toISOString()}. The node pushes the transfer back when it comes due, in about ${delay} s`);
+say(`4. Alert level ${alert.level}, may lower from ${new Date(alert.lowering_allowed_at * 1000).toISOString()}. The node pushes the transfer back when it comes due, in about ${delay} s`);
 const moved = await until("the transfer pushed back", async () => {
   const d = await delayed(suspicious);
   assert.equal(d?.state, "waiting");
   return d!.release_time > first && d;
 }, delay + 300);
 // It waits the alert's step from its own request (ledger_core `transfer_wait_seconds`), so a little less than the alert.
-assert.equal(moved!.release_time, first - delay + net.delay_params.alert_delays_seconds[alert.level - 1]);
+assert.equal(moved!.release_time, first - delay + DELAYS[alert.level]);
 
 const held = moved!.release_time - first;
 say(`5. Pushed back by ${held} s. The owner cancels, with a config change that changes nothing else`);
-await send(owner, { kind: "changeDefinition", change: {} });
-const end = await until("the transfer canceled", async () => {
-  const d = await delayed(suspicious);
-  return d?.state === "dropped" && d;
-});
-assert.equal(end.reason, "canceled");
+await send(owner, change);
 assert.equal((await node.account(stranger)).balance, "0");
-await new Promise((r) => setTimeout(r, 3000)); // the service's last line
-say("6. Canceled: the stranger received nothing. Done");
+say("6. Cancellation included. The final rejection is recorded only at the extended deadline.");
 process.exit();

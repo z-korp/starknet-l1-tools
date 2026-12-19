@@ -13,11 +13,10 @@ initSignerSync({ module: readFileSync(new URL(import.meta.resolve("@zkorp/spq-wa
 const h = (n: number) => `0x${n.toString(16).padStart(64, "0")}`;
 const ACCOUNT = h(0xa);
 const network = {
-  network_id: 1, schemes: [2], tx_versions: [1], block_interval_secs: 5,
-  delay_params: { min_transfer_delay_seconds: 180, max_transfer_delay_seconds: 172_800, alert_delays_seconds: [300, 600, 1200], watchtowers: [] as string[] },
+  network_id: "1", schemes: [2], tx_versions: [1], block_interval_secs: "5", funded_accounts: "256",
+  max_future_timestamp_secs: "60", delay_params: { block_release_gas_limit: "30000000" },
 };
 const TOWER = fundedKey(network as unknown as NetworkInfo, 248).address;
-network.delay_params.watchtowers = [TOWER];
 
 interface Chain { transfers?: number; delay?: number; indexer?: (hash: string) => number; env?: Record<string, string> }
 
@@ -33,10 +32,10 @@ async function run(args: string[], until: (out: string, sent: string[]) => boole
   const txs = Array.from({ length: transfers }, (_, i) => ({ hash: h(0xf00 + i), sender: ACCOUNT, action: "transfers", effect: "delayed", transfers: [{ recipient: h(0xb), amount: "600" }] }));
   const answer: Record<string, (p: any) => unknown> = {
     spq_getNetwork: () => network,
-    spq_getTip: () => ({ hash: h(1), height: 0, timestamp: now, next_base_price: "1" }),
-    spq_getBlock: () => ({ hash: h(1), height: 0, parent_hash: h(0), timestamp: now, transactions: txs }),
-    spq_getTransactionStatus: ({ hash }) => (followed.set(hash, (followed.get(hash) ?? 0) + 1), { status: "included", delayed: { state: "waiting", release_time: now + delay } }),
-    spq_getAccount: ({ address }) => ({ address, balance: "1000", nonce: 0, pool_tx: null, alert: null, config: { in_force: { watchtowers: address === ACCOUNT ? [TOWER] : [] } } }),
+    spq_getTip: () => ({ hash: h(1), height: "0", timestamp: String(now), next_base_price: "1" }),
+    spq_getBlock: () => ({ hash: h(1), height: "0", parent_hash: h(0), timestamp: String(now), gas_used: "73000", tx_entries: txs.map(t => ({ tx_hash: t.hash, body: { ...t, action: "transfer", nonce: "0" }, sender_signers: [{}], guardian_signers: [], effect: "delayed" })) }),
+    spq_getTransactionStatus: ({ hash }) => (followed.set(hash, (followed.get(hash) ?? 0) + 1), { tip: { height: "0" }, inclusion: { height: "0", depth: "1" }, delayed: { outcome: null, release_time: String(now + delay) } }),
+    spq_getAccount: ({ address }) => ({ address, balance: "1000", nonce: "0", tip: { height: "0" }, alert: null, config: { in_force: { threshold_as_watcher: 1, watchers: address === ACCOUNT ? [TOWER] : [] } } }),
     spq_submitTransaction: ({ transaction }) => (sent.push(transaction), { hash: h(2), status: "pool" }),
   };
   const server = createServer(async (req, res) => {
@@ -68,7 +67,7 @@ for (const args of [[], ["--dry-run"]]) {
   test(`a dry run decides, says it once, and sends nothing (${args[0] ?? "by default"})`, async () => {
     const { out, sent, asked } = await run(args, (out) => out.includes("WOULD RAISE"));
     assert.match(out, /SUSPICIOUS .*rule large-amount/);
-    assert.equal(out.match(/WOULD RAISE \| level 2/g)?.length, 1, out);
+    assert.equal(out.match(/WOULD RAISE \| level 4/g)?.length, 1, out);
     assert.deepEqual(sent, []);
     assert.ok(!asked.has("spq_submitTransaction"));
   });
@@ -76,8 +75,8 @@ for (const args of [[], ["--dry-run"]]) {
 
 test("the same chain makes the live mode send an alert: the test above would see one", async () => {
   const { out, sent } = await run(["--live"], (_, sent) => sent.length > 0);
-  assert.match(out, /RAISED \| level 2/);
-  const alert = decode(sent[0]);
+  assert.match(out, /RAISED \| level 4/);
+  const alert = decode(sent[0], 1);
   assert.deepEqual([alert.action, alert.sender], ["alert", TOWER]);
 });
 
@@ -116,7 +115,7 @@ test("a transfer that waits long enough by itself is not followed", async () => 
 
 test("it follows no more than MAX_FLAGGED suspicious transfers", async () => {
   // Live, since a dry run forgets them once said. This chain never shows the alert: each poll asks about all it follows.
-  const { followed } = await run(["--live"], (_, sent) => sent.length > 1, { transfers: 5, env: { MAX_FLAGGED: "2" } });
+  const { followed } = await run(["--live"], (_, sent) => sent.length > 0, { transfers: 5, env: { MAX_FLAGGED: "2" } });
   const again = [...followed].filter(([, n]) => n > 1).map(([hash]) => hash);
   assert.deepEqual(again, [h(0xf03), h(0xf04)]);
 });

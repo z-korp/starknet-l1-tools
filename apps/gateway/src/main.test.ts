@@ -3,32 +3,24 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
-import type { NetworkInfo } from "@zkorp/spq-client";
-import { fundedKey, initSignerSync } from "@zkorp/spq-wallet-core/signer";
-
-initSignerSync({ module: readFileSync(new URL(import.meta.resolve("@zkorp/spq-wallet-core/signer.wasm"))) });
 const network = {
-  network_id: 1, schemes: [2], tx_versions: [1], block_interval_secs: 10, funded_accounts: 6 as number | undefined,
-  delay_params: { min_transfer_delay_seconds: 180, max_transfer_delay_seconds: 172_800, watchtowers: [] as string[] },
+  network_id: "1", schemes: [2], tx_versions: [1], block_interval_secs: "10", funded_accounts: "6",
+  max_future_timestamp_secs: "60", delay_params: { block_release_gas_limit: "30000000" },
 };
-const tower = fundedKey(network as NetworkInfo, 2).address;
-const withTowers = (watchtowers: string[]) => ({ ...network, delay_params: { ...network.delay_params, watchtowers } });
 
 for (const [what, answer, accepted] of [
-  ["the node's", withTowers([tower]), true],
-  ["empty", { ...withTowers([tower]), funded_accounts: undefined }, false],
-  ["another network's", { ...withTowers([tower]), network_id: 2 }, false],
-  ["impossible to check", withTowers([]), false],
+  ["the node's", network, true],
+  ["empty", { ...network, funded_accounts: null }, false],
+  ["another network's", { ...network, network_id: "2" }, false],
 ] as const) {
   test(`faucet accounts that are ${what}: transactions ${accepted ? "accepted" : "refused, reads answered"}`, async () => {
     const node = createServer(async (req, res) => {
       let body = "";
       for await (const c of req) body += c;
-      res.end(JSON.stringify(JSON.parse(body).map((c: { id: number }) => ({ jsonrpc: "2.0", id: c.id, result: answer }))));
+      res.end(JSON.stringify(JSON.parse(body).map((c: { id: number; params?: { address: string } }) => ({ jsonrpc: "2.0", id: c.id, result: c.params ? { address: c.params.address, exists: answer.network_id === "1", nonce: "0", tip: { height: "0" }, config: {} } : answer }))));
     }).listen(0, "127.0.0.1");
     const free = createServer().listen(0, "127.0.0.1");
     await Promise.all([once(node, "listening"), once(free, "listening")]);

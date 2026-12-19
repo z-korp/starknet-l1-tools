@@ -264,10 +264,7 @@ The miners keep no chain data and need nothing: they take up the new chain by th
 ## Move to a node with another format: restart from genesis
 
 A node refuses a database written in another layout (in its log: `the storage has an incompatible format marker`,
-or `this build requires a fresh data directory`), and the chain itself changes. This is the case from upstream
-`394f72f` (tag `devnet-2026-12-17`) to `ab3dfac`: a transaction starts with its body, without the kind byte, a
-transfer count is one byte, a deadline is the exact second it falls on, a transaction may carry 32 bytes of
-metadata, and the database indexes a transaction's position. Nothing carries over: balances and history are gone,
+or `this build requires a fresh data directory`), and the chain itself changes. From upstream `ab3dfac` to `817082f`, the genesis commitment, policies, transaction encoding and release records change. Use fresh node and indexer volumes. The steps below use the earlier public devnet tag as the rollback example. Nothing carries over: balances and history are gone,
 and old links in the explorer answer "not found". A wallet's recovery phrase still opens the same address, now
 empty. Say so before doing it. It is a reset, so `SPQ_NETWORK` goes up ("Reset the chain").
 

@@ -38,7 +38,7 @@ function chain(branch: string, parent: Block | null, txsPerBlock: TxBody[][]): B
       tx_list_commitment: h("c"),
       release_commitment: h("r"),
       tx_hashes: txs.map((t) => t.hash),
-      tx_key_hashes: txs.map(() => ({ owner: h("key"), guardian: null })),
+      signer_counts: txs.map(() => 1),
       transactions: txs,
       releases: [],
     };
@@ -61,7 +61,7 @@ function fakeNode(state: { blocks: Block[] }): Node {
         if (c.method === "spq_getAccount") {
           const { address } = c.params as { address: Hex };
           const top = state.blocks.at(-1)!;
-          return { tip: { hash: top.hash, height: top.height }, address, exists: true, balance: "0", nonce: 0, config: { in_force: { watchtowers: [] }, pending_change: null }, pool_tx: null, alert: null };
+          return { tip: { hash: top.hash, height: top.height }, address, exists: true, balance: "0", nonce: 0, config: { in_force: { watchers: [] }, pending_change: null }, pool_tx: null, alert: null };
         }
         throw new Error(`unexpected ${c.method}`);
       });
@@ -121,9 +121,9 @@ test("a step that finds the chain unchanged does nothing; fees are split exactly
   assert.deepEqual(await syncOnce(db, node), { added: 0, dropped: 0, tip: { hash: blocks[1].hash, height: 1 } });
   const t1 = q.transaction(db, h("t1")) as any;
   // gas 53128, base 4 burned; priority min(3, 10-4) = 3 to the producer.
-  assert.equal(t1.gas, 53_128);
-  assert.equal(t1.fee_burned, String(53_128 * 4));
-  assert.equal(t1.fee_priority, String(53_128 * 3));
+  assert.equal(t1.gas, 53_000);
+  assert.equal(t1.fee_burned, String(53_000 * 4));
+  assert.equal(t1.fee_priority, String(53_000 * 3));
 });
 
 test("a transaction's version and metadata are kept, and its metadata is charged as body bytes", async () => {
@@ -132,7 +132,7 @@ test("a transaction's version and metadata are kept, and its metadata is charged
   const blocks = chain("a", null, [[{ ...tx("t1", ALICE, BOB, "5"), metadata }]]);
   await syncOnce(db, fakeNode({ blocks }));
   const t1 = q.transaction(db, h("t1")) as any;
-  assert.deepEqual([t1.version, t1.metadata, t1.gas], [1, metadata, 53_128 + 32 * 16]);
+  assert.deepEqual([t1.version, t1.metadata, t1.gas], [1, metadata, 53_000 + 32 * 16]);
 });
 
 test("a record created in a block is charged to the one transaction that can have created it", async () => {
@@ -141,8 +141,8 @@ test("a record created in a block is charged to the one transaction that can hav
   const blocks = chain("a", null, [[tx("t1", ALICE, BOB, "5")], [tx("t2", ALICE, BOB, "1"), tx("t3", BOB, CAROL, "1")]]);
   blocks[1].gas += 20_000; // CAROL's record
   await syncOnce(db, fakeNode({ blocks }));
-  assert.equal((q.transaction(db, h("t2")) as any).gas, 53_128);
-  assert.equal((q.transaction(db, h("t3")) as any).gas, 73_128);
+  assert.equal((q.transaction(db, h("t2")) as any).gas, 53_000);
+  assert.equal((q.transaction(db, h("t3")) as any).gas, 73_000);
 });
 
 test("a delayed transfer is waiting until a canonical block releases or drops it", async () => {
@@ -158,13 +158,13 @@ test("a delayed transfer is waiting until a canonical block releases or drops it
   await syncOnce(db, node);
   const stateOf = (tag: string) => (q.transaction(db, h(tag)) as any).delayed;
   assert.deepEqual([stateOf("d1"), stateOf("d2")], ["waiting", "waiting"]);
-  assert.equal((q.transaction(db, h("d1")) as any).gas, 73_128); // the queue's row
+  assert.equal((q.transaction(db, h("d1")) as any).gas, 73_000); // the queue's row
 
   read.length = 0;
   const next = chain("a", base[1], [[], []]);
   next[0].releases = [{ hash: h("d1"), sender: ALICE, outcome: "rescheduled", reason: null, release_time: 1_700_000_600 }];
   next[1].releases = [
-    { hash: h("d1"), sender: ALICE, outcome: "released", reason: null, release_time: null },
+    { hash: h("d1"), outcome: "released", reason: null, release_time: null },
     { hash: h("d2"), sender: ALICE, outcome: "dropped", reason: "canceled", release_time: null },
   ];
   state.blocks = [...base, ...next];
@@ -197,7 +197,7 @@ test("a config change's gas is the rest of its block when nothing else is unknow
   await syncOnce(db, fakeNode({ blocks: blocks.slice(0, 2) }));
   await syncOnce(db, fakeNode({ blocks }));
   const gas = (tag: string) => (q.transaction(db, h(tag)) as any).gas;
-  assert.equal(gas("t2"), 53_128);
+  assert.equal(gas("t2"), 53_000);
   assert.equal(gas("c1"), gasOf(change) + 9_000);
   assert.deepEqual([gas("c2"), gas("t3")], [null, null]); // the change's bytes or a record: never guessed
 });
@@ -256,12 +256,12 @@ test("a recipient's record follows the branch that created it", async () => {
   const node = { ...fake, batch: async (calls: Call[]) => calls[0].method === "spq_getAccount" ? calls.map(() => null) : fake.batch(calls) } as Node;
   await syncOnce(db, node);
   const gas = (tag: string) => (q.transaction(db, h(tag)) as any).gas;
-  assert.deepEqual([gas("t1"), gas("t2")], [53_128, 73_128]);
+  assert.deepEqual([gas("t1"), gas("t2")], [53_000, 73_000]);
   const b = chain("b", base[1], [[], [tx("t3", ALICE, CAROL, "1"), tx("t4", ALICE, BOB, "1")], []]);
   b[1].gas += 2 * GAS.recordCreate;
   state.blocks = [...base, ...b];
   await syncOnce(db, node);
-  assert.deepEqual([gas("t3"), gas("t4")], [73_128, 73_128]);
+  assert.deepEqual([gas("t3"), gas("t4")], [73_000, 73_000]);
 });
 
 test("whom a sender has paid follows the branch, whether paid at once or released", async () => {
@@ -287,46 +287,41 @@ test("whom a sender has paid follows the branch, whether paid at once or release
   assert.deepEqual([fresh("q2"), fresh("q3"), fresh("q8")], [[], [], []]);
 });
 
-test("an alert after the last reschedule cannot explain that decision", async () => {
+test("watcher history includes raises before final release without attributing a reschedule", async () => {
   const db = openDb(":memory:");
-  const towers = [h("first"), h("second")];
+  const towers = [h("first"), h("second"), h("third")];
   const alert = (index: number): TxBody => ({
-    ...tx("alert" + index, towers[index], BOB, "0"), nonce: 0, action: "alert", transfers: [], effect: null,
+    ...tx("alert" + index, towers[index], BOB, "0"), nonce: 0, level: 3, action: "alert", transfers: [], effect: null,
   });
-  const request = delayed("d", ALICE, BOB, "5");
-  const due = request.release_time!;
-  const blocks = chain("a", null, [[], [request], [alert(0)], [], [alert(1)], []]);
-  blocks[3].timestamp = due;
-  blocks[3].releases = [{ hash: request.hash, sender: ALICE, outcome: "rescheduled", reason: null, release_time: due + 120 }];
-  blocks[4].timestamp = due + 30;
-  blocks[5].timestamp = due + 120;
-  blocks[5].releases = [{ hash: request.hash, sender: ALICE, outcome: "released", reason: null, release_time: null }];
-  const state = { blocks: blocks.slice(0, 3) };
-  const fake = fakeNode(state);
+  const request = { ...delayed("d", ALICE, BOB, "5"), release_time: null };
+  const blocks = chain("a", null, [[], [request], [alert(0)], [], [alert(1)], [], [alert(2)]]);
+  // The node reports only the final outcome. The second raise came after the first deadline.
+  blocks[3].timestamp = blocks[1].timestamp + 600;
+  blocks[4].timestamp = blocks[3].timestamp + 30;
+  blocks[5].timestamp = blocks[1].timestamp + 7200;
+  blocks[5].releases = [{ hash: request.hash, outcome: "released", reason: null, release_time: null }];
+  blocks[6].timestamp = blocks[5].timestamp + 1;
+  const fake = fakeNode({ blocks });
   const node = { ...fake, batch: async (calls: Call[]) => (await fake.batch(calls)).map((a, i) => {
     const address = (calls[i].params as { address?: Hex }).address;
-    if (address === ALICE) return { ...(a as object), config: { in_force: { watchtowers: towers }, pending_change: null } };
-    if (!address || !towers.includes(address)) return a;
-    return { ...(a as object), nonce: 1, alert: { level: 1, expires_at: due + (address === towers[0] ? 122 : 330) } };
+    return address === ALICE ? { ...(a as object), config: { in_force: { watchers: towers }, pending_change: null } } : a;
   }) } as Node;
   await syncOnce(db, node);
-  state.blocks = blocks;
-  await syncOnce(db, node);
   const result = q.transaction(db, request.hash)!;
-  assert.deepEqual(result.alerts.map(a => a.hash), [h("alert0")]);
+  assert.deepEqual(result.alerts.map(a => a.hash), [h("alert1"), h("alert0")]);
   db.close();
 });
 
 test("a watchtower's alert: its level, the accounts that name it, the transfers it holds", async () => {
   const db = openDb(":memory:");
   const TOWER = h("tower");
-  const alertTx = (tag: string, nonce: number): TxBody => ({ ...tx(tag, TOWER, BOB, "0"), nonce, action: "alert", transfers: [], effect: null });
+  const alertTx = (tag: string, nonce: number): TxBody => ({ ...tx(tag, TOWER, BOB, "0"), nonce, level: 3 + nonce, action: "alert", transfers: [], effect: null });
   const T = 1_700_000_180; // the release time of every delayed() transfer
   const base = chain("a", null, [[], [tx("p1", ALICE, BOB, "1"), delayed("d1", ALICE, BOB, "5"), delayed("d2", ALICE, h("carol"), "5")], [alertTx("al1", 0)]]);
   const state = { blocks: base };
   const fake = fakeNode(state);
   let tower = { nonce: 1, alert: { level: 1, raised_at: 1_700_000_002, expires_at: T + 120 } };
-  const config = (watchtowers: Hex[], pending?: Hex[]) => ({ in_force: { watchtowers }, pending_change: pending ? { change: { watchtowers: pending } } : null });
+  const config = (watchtowers: Hex[], pending?: Hex[]) => ({ in_force: { watchers: watchtowers }, pending_change: pending ? { proposed_config: { watchers: pending } } : null });
   let alice = config([TOWER]);
   const node = { ...fake, batch: async (calls: Call[]) => (await fake.batch(calls)).map((a, i) => {
     const address = (calls[i].params as { address?: Hex }).address;
@@ -335,8 +330,8 @@ test("a watchtower's alert: its level, the accounts that name it, the transfers 
   await syncOnce(db, node);
   const held = (tag: string) => (q.transaction(db, h(tag)) as any).alerts.map((a: any) => [a.hash, a.level, a.expires_at]);
   assert.deepEqual(q.account(db, TOWER, 50).named_by, [ALICE]);
-  assert.deepEqual((q.account(db, TOWER, 50).history as any[]).map((x) => [x.alert_level, x.alert_expires_at]), [[1, T + 120]]);
-  assert.deepEqual([held("d1"), held("p1")], [[[h("al1"), 1, T + 120]], []]); // known before any block moves it
+  assert.deepEqual((q.account(db, TOWER, 50).history as any[]).map((x) => [x.alert_level, x.alert_expires_at]), [[3, 1_700_007_202]]);
+  assert.deepEqual([held("d1"), held("p1")], [[[h("al1"), 3, 1_700_007_202]], []]); // known before any block moves it
 
   // Only a payment made counts: BOB was paid by p1, CAROL has a transfer waiting.
   assert.deepEqual(q.newRecipients(db, h("d1")), []);
@@ -358,14 +353,14 @@ test("a watchtower's alert: its level, the accounts that name it, the transfers 
   await syncOnce(db, node);
   state.blocks = [...base, ...more];
   await syncOnce(db, node);
-  assert.deepEqual([held("d1"), held("d2")], [[[h("al1"), 1, T + 120]], []]);
-  assert.deepEqual((q.account(db, TOWER, 50).history as any[]).map((x) => x.alert_level), [2, 1]);
+  assert.deepEqual([held("d1"), held("d2")], [[[h("al1"), 3, 1_700_007_202]], [[h("al1"), 3, 1_700_007_202]]]);
+  assert.deepEqual((q.account(db, TOWER, 50).history as any[]).map((x) => x.alert_level), [4, 3]);
 
-  // An alert that is not its account's last transaction keeps an unknown level.
+  // An alert that is not its account's last transaction still has a decoded level.
   state.blocks = [...base, ...more, ...chain("a", more[2], [[alertTx("al3", 2), tx("t9", TOWER, BOB, "1"), tx("t8", ALICE, BOB, "1")]])];
   tower = { ...tower, nonce: 4 };
   alice = config([], [h("other")]);
   await syncOnce(db, node);
-  assert.deepEqual((q.account(db, TOWER, 50).history as any[]).map((x) => x.alert_level), [null, null, 2, 1]);
+  assert.deepEqual((q.account(db, TOWER, 50).history as any[]).map((x) => x.alert_level), [null, 5, 4, 3]);
   assert.deepEqual([q.account(db, TOWER, 50).named_by, q.account(db, h("other"), 50).named_by], [[], [ALICE]]);
 });

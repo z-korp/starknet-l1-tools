@@ -47,14 +47,13 @@ test("the demonstration: an alert, a transfer pushed back, a cancellation, and a
   const line = (tag: string, hash: string) => out.split("\n").filter((l) => l.includes(`| ${tag} |`) && l.includes(hash)).join("\n");
   assert.match(line("OK", normal), /no rule fired/);
   assert.match(line("SUSPICIOUS", suspicious), /rule large-amount[^]*rule new-recipient/);
-  assert.match(line("RAISED", suspicious), /level 2 \(600 s\)/);
-  assert.match(line("ENDED", suspicious), /dropped: canceled/);
+  assert.match(line("RAISED", suspicious), /level 4 \(21600 s\)/);
   assert.equal(line("RAISED", normal) + line("SUSPICIOUS", normal), "");
 
   const towerPage = await page(EXPLORER_URL + tower);
-  for (const text of ["alert level 2", "Accounts that name this watchtower", account]) assert.ok(towerPage.includes(text), `watchtower page: ${text}`);
+  for (const text of ["alert level 4", "Accounts that name this watchtower", account]) assert.ok(towerPage.includes(text), `watchtower page: ${text}`);
   const held = await page(`${EXPLORER_URL}/tx/${suspicious}`);
-  for (const text of ["canceled by a config change", "Possible alerts", "alert level 2 of watchtower", tower]) assert.ok(held.includes(text), `transfer page: ${text}`);
+  for (const text of ["Watcher history", "alert level 4 of watchtower", tower]) assert.ok(held.includes(text), `transfer page: ${text}`);
   assert.match(await page(EXPLORER_URL + account), /dropped/);
-  assert.ok(!(await page(`${EXPLORER_URL}/tx/${normal}`)).includes("Possible alerts"), "the normal transfer was held by nothing");
+  assert.ok(!(await page(`${EXPLORER_URL}/tx/${normal}`)).includes("Watcher history"), "the normal transfer was held by nothing");
 });

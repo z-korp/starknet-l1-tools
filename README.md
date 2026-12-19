@@ -3,9 +3,9 @@
 A block explorer, an indexer, a typed TypeScript client and a devnet web wallet for
 [Starknet L1](https://github.com/starkware-libs/starknet-l1), StarkWare's post-quantum base layer.
 
-**Status: devnet only, not audited.** Built and tested against local devnets of `starkware-libs/starknet-l1` at
-commit [`ab3dfac`](https://github.com/starkware-libs/starknet-l1/commit/ab3dfac) (transaction version 1); the node's API and formats
-change upstream, and we follow them by hand. The wallet holds devnet keys only: do not use it with anything of
+**Status: devnet only, not audited.** Targets `starkware-libs/starknet-l1` at
+commit [`817082f`](https://github.com/starkware-libs/starknet-l1/commit/817082f) (transaction version 1); the node's API and formats
+change upstream. See the [port notes](docs/upstream-817082f.md). The wallet holds devnet keys only: do not use it with anything of
 value.
 
 | Explorer: latest blocks | Explorer: a block orphaned by a reorg | Wallet: a transfer settled |
@@ -19,7 +19,7 @@ value.
 | `packages/client` | Typed client for the node's six JSON-RPC methods (`spq_*`): batches, named errors, and the node's gas schedule (`txGas`, `feeSplit`). No dependencies. |
 | `apps/indexer` | Follows the chain from the tip, handles reorgs (orphaned blocks are kept and flagged), stores blocks, transactions, transfers, balances and reorgs in SQLite (`node:sqlite`), and serves an HTTP API (`/api/...`). |
 | `apps/explorer` | Next.js explorer: latest blocks, block, transaction and account pages with history, search by height, hash or address, a network banner, and the reorgs the indexer saw. |
-| `packages/wallet-core` | Wallet core: 24-word phrase to a 48-byte seed by upstream's [shared derivation](https://github.com/starkware-libs/starknet-l1/blob/ab3dfac/docs/WALLET_KEY_DERIVATION.md), held to its test vectors, encrypted vault (AES-256-GCM, PBKDF2 600,000), and the upstream signer in WebAssembly, pinned (`signer/SOURCE.md`). |
+| `packages/wallet-core` | Wallet core: 24-word phrase to a 48-byte seed by upstream's [shared derivation](https://github.com/starkware-libs/starknet-l1/blob/817082f/docs/WALLET_KEY_DERIVATION.md), held to its test vectors, encrypted vault (AES-256-GCM, PBKDF2 600,000), and the upstream signer in WebAssembly, pinned (`signer/SOURCE.md`). |
 | `apps/wallet` | Devnet web wallet v0.1: create or import, lock, balance, history from the indexer, send with a fee preview, tracking to 6 blocks deep, devnet faucet. |
 | `apps/gateway` | The public RPC entry: only the six `spq_*` methods, bounded bodies and batches, per-IP rate limits, a capped devnet faucet, read-only indexer routes. |
 | `apps/watchtower` | Demonstration watchtower for a devnet: three detection rules, alerts (dry run by default), and a [scenario to replay](apps/watchtower/README.md). |
@@ -38,12 +38,12 @@ git clone https://github.com/z-korp/starknet-l1-tools && cd starknet-l1-tools
 npm install
 ```
 
-1. **Devnet.** A release build of the node in Docker, about ten minutes the first time. The upstream repository
+1. **Devnet.** A release build of the node in Docker, about twenty minutes the first time. The upstream repository
    is cloned next to this one, at the commit we test against:
 
    ```bash
    git clone https://github.com/starkware-libs/starknet-l1 ../starknet-l1
-   git -C ../starknet-l1 checkout ab3dfac
+   git -C ../starknet-l1 checkout 817082f
    docker build -f devnet/Dockerfile -t spq-devnet-local ../starknet-l1
    docker run -d --name spq-devnet -p 9545:9545 -e TX_SIMULATOR_ACCOUNTS=234 spq-devnet-local 3
    curl -s -H 'Content-Type: application/json' http://127.0.0.1:9545/v0 -d '{"jsonrpc":"2.0","id":1,"method":"spq_getTip"}'
@@ -110,12 +110,10 @@ docker exec -u 0 spq-devnet sh -c 'apt-get -qq update && apt-get -qq install -y 
 - Fees burned per block (gas × base price, exact). Burned and priority fees per transaction, computed with the
   node's gas schedule and shown only when they add up exactly to the block's gas; otherwise "n/a".
 - Reorgs seen by the indexer, orphaned blocks and transactions, competing blocks at one height.
-- Not exposed by the node API, so shown as such: the Bitcoin AuxPoW seal, work, the proven height, signatures.
-- Delayed transfers: waiting, released or dropped, the release time, and whether a watchtower's alert moved it.
+- Block pages request the compact target and raw Bitcoin AuxPoW proof when available.
+- Delayed transfers: waiting, released or dropped, and the current schedule when the node is reachable.
 - On an account's page, its rules (delays, watchtowers, guardian, a pending change) and the alerts that hold it.
-- On a watchtower's page, the accounts that name it and its past alerts; on a delayed transfer's, alerts that may have affected its schedule.
-- Not exposed by the node API either: the list of transfers an account has waiting, what a past config change
-  changed, the level of a past alert (the indexer keeps the level of those it sees as they happen, not of older ones).
+- On a watchtower's page, the accounts that name it and its past alerts; on a delayed transfer page, watcher history for context.
 
 ## More screenshots
 

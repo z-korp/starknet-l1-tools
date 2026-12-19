@@ -1,7 +1,6 @@
 /**
  * Typed client for the Starknet L1 node API: JSON-RPC 2.0 at `POST /v0`, params by name.
- * Shapes follow the node's wire format as-is (snake_case, amounts as decimal strings, hashes as
- * 0x + 64 hex), see docs/rpc-notes.md for real answers.
+ * Normalizes decimal counters, block entries and inclusion results at the RPC boundary.
  */
 
 export type Hex = `0x${string}`;
@@ -43,14 +42,6 @@ export const schemeNames = (net: Pick<NetworkInfo, "schemes">) => net.schemes.ma
 
 /** What the rules of delays, alerts and config changes read. Times in seconds. */
 export interface DelayParams {
-  min_transfer_delay_seconds: number;
-  max_transfer_delay_seconds: number;
-  max_owner_delay_seconds: number;
-  max_recovery_delay_seconds: number;
-  /** The delay of each alert level, level 1 first. */
-  alert_delays_seconds: number[];
-  /** The whitelist: the only accounts a config may name as watchtowers. */
-  watchtowers: Hex[];
   max_config_change_tip: Decimal;
   max_alert_tip: Decimal;
   block_release_gas_limit: number;
@@ -80,42 +71,35 @@ export interface Tip {
 }
 
 /** An account's config: who signs, how long its actions wait, and who can make them wait longer. */
+export interface Triplet { guardian_required: boolean; owner_threshold: number; delay: number }
 export interface Definition {
-  key_hashes: Hex[];
-  threshold: number;
-  transfer_delay_seconds: number;
-  owner_delay_seconds: number;
-  /** `null` when the guardian alone changes nothing. */
-  recovery_delay_seconds: number | null;
-  watchtowers: Hex[];
+  keys: { slots: { scheme_type: number; public_key: Hex }[] }[] | null;
+  transfer_triplets: Triplet[];
+  change_config_triplets: Triplet[];
   guardian: Hex | null;
+  watchers: Hex[];
+  threshold_as_guardian: number | null;
+  threshold_as_watcher: number | null;
 }
-
-export interface PendingChange {
-  /** The fields the change sets, and no other. */
-  change: Partial<Definition>;
-  signer_set: "owner" | "both" | "guardian";
-  requested_at: number;
-  own_due_time: number;
-  /** Until when watchtower alerts hold it, or `null`. */
-  held_until: number | null;
-  due: boolean;
-}
-
 export interface AccountConfig {
-  timestamp: number;
-  stored: Definition;
   in_force: Definition;
-  cancel_count: number;
-  pending_change: PendingChange | null;
-  transfers_blocked: boolean;
+  pending_change: {
+    triplet_index: number;
+    proposed_config: Definition;
+    requested_at: number;
+    own_due_time: number;
+    expected_activation_at: number;
+  } | null;
 }
 
-/** An account's last alert: active in a block stamped before `expires_at`. */
+// ledger_core delay.rs, indexed by tag.
+export const DELAYS = [0, 600, 1800, 7200, 21600, 86400, 172800, 345600, 604800, 1209600, 2419200, 4838400];
+
+/** Persistent until changed or cleared. */
 export interface Alert {
   level: number;
   raised_at: number;
-  expires_at: number;
+  lowering_allowed_at: number;
 }
 
 export interface Account {
@@ -126,7 +110,6 @@ export interface Account {
   nonce: number;
   /** Never absent: an account that changed nothing, or was never seen, has the one key whose hash is its address. */
   config: AccountConfig;
-  pool_tx: Hex | null;
   alert: Alert | null;
 }
 
@@ -139,8 +122,7 @@ export interface Delayed {
 }
 
 export type TxStatus =
-  | { tip: TipRef; status: "unknown" | "waiting" }
-  | { tip: TipRef; status: "pool"; price_below_base: boolean }
+  | { tip: TipRef; status: "unknown" }
   | { tip: TipRef; status: "included"; block_hash: Hex; height: number; position: number; depth: number; delayed: Delayed | null };
 
 export interface SubmitResult {
@@ -161,6 +143,9 @@ export interface TxBody {
   nonce: number;
   price: Decimal;
   priority: Decimal;
+  level?: number;
+  triplet_index?: number;
+  proposed_config?: Definition;
   action: "transfers" | "change_definition" | "alert";
   transfers: Transfer[];
   /** What the block did with a transfer; `null` for another action or off the current chain. */
@@ -173,7 +158,7 @@ export interface TxBody {
 /** What a block's release phase did with one delayed transfer. */
 export interface Release {
   hash: Hex;
-  sender: Hex;
+  sender?: Hex;
   outcome: "released" | "rescheduled" | "dropped";
   reason: "canceled" | "insufficient_funds" | null;
   release_time: number | null;
@@ -189,9 +174,13 @@ export interface Block {
   reward_address: Hex;
   tx_list_commitment: Hex;
   release_commitment: Hex;
+  difficulty_target?: Hex;
+  raw_aux_pow?: string | null;
+  raw_header?: string;
+  raw_bodies?: (string | null)[] | null;
+  tx_entries?: { tx_hash: Hex; signer_keys_hash?: Hex; sender_signers?: { scheme_type: number; public_key: Hex }[]; guardian_signers?: { scheme_type: number; public_key: Hex }[] }[];
   tx_hashes: Hex[];
-  /** The hashes of the keys that signed each transaction, in the order of `tx_hashes`. */
-  tx_key_hashes: { owner: Hex | null; guardian: Hex | null }[];
+  signer_counts: number[];
   /** Present when asked with `bodies: true`; `null` if the node does not hold every body. */
   transactions?: TxBody[] | null;
   /** Present when asked with `releases: true`; `null` for a block off the current chain. */
@@ -204,26 +193,35 @@ export type BlockId = Hex | number | "latest";
 export const ERROR_NAMES: Readonly<Record<number, string>> = {
   1: "MALFORMED_TRANSACTION",
   2: "INVALID_SIGNATURE",
-  3: "NEVER_INCLUDABLE",
-  4: "NONCE_EXPIRED",
-  5: "NONCE_AHEAD",
-  7: "BALANCE_NOT_COVERED",
-  8: "POOL_FULL",
-  9: "MARGIN_NOT_MET",
-  10: "WAITING_FULL",
-  11: "RULE_NOT_MET",
-  20: "TIP_MOVED",
-  21: "BROKEN_STATE",
-  31: "TRANSFER_BLOCKED",
-  32: "CHANGE_WEAKER_THAN_PENDING",
-  33: "CHANGE_INSIDE_SPACING",
-  34: "SIGNER_SET_NOT_ALLOWED",
-  35: "PRIORITY_ABOVE_CAP",
-  36: "WATCHTOWER_NOT_ON_WHITELIST",
-  37: "CONFIG_NAMES_ITSELF",
-  38: "ALERT_LEVEL_NAMES_NO_STEP",
-  39: "ALERT_NOT_ABOVE_ACTIVE",
-  41: "RECOVERY_OFF",
+  3: "DUPLICATE_SIGNER",
+  4: "INVALID_SIGNATURE_ORDER",
+  5: "SIGNATURE_COUNT_MISMATCH",
+  6: "UNAUTHORIZED_KEY",
+  7: "WRONG_SIGNATURE_SCHEME",
+  8: "ROLE_DISABLED",
+  9: "INVALID_TRIPLET_INDEX",
+  10: "NONCE_EXPIRED",
+  11: "NONCE_AHEAD",
+  12: "BALANCE_NOT_COVERED",
+  13: "PRIORITY_ABOVE_CAP",
+  14: "ARITHMETIC_OVERFLOW",
+  15: "EMPTY_TRANSFER_LIST",
+  16: "ZERO_TRANSFER_AMOUNT",
+  17: "TRANSFER_BLOCKED",
+  18: "INVALID_ACCOUNT_CONFIG",
+  19: "CHANGE_DELAY_LONGER_THAN_PENDING",
+  20: "CHANGE_REPLACEMENT_TOO_EARLY",
+  21: "INVALID_ALERT_LEVEL",
+  22: "ALERT_LEVEL_UNCHANGED",
+  23: "ALERT_LOWERING_TOO_EARLY",
+  24: "POOL_FULL",
+  25: "WAITING_FULL",
+  26: "MARGIN_NOT_MET",
+  27: "REPLACEMENT_NOT_ALLOWED",
+  28: "TIP_MOVED",
+  29: "SELF_TRANSFER",
+  30: "DUPLICATE_RECIPIENT",
+  31: "INVALID_RECIPIENT_ORDER",
   [-32700]: "PARSE_ERROR",
   [-32600]: "INVALID_REQUEST",
   [-32601]: "METHOD_NOT_FOUND",
@@ -255,7 +253,7 @@ export interface Methods {
   spq_getNetwork: { params: undefined; result: NetworkInfo };
   spq_getTip: { params: undefined; result: Tip };
   spq_getAccount: { params: { address: Hex; at?: Hex }; result: Account };
-  spq_getBlock: { params: { block_id: BlockId; bodies?: boolean; releases?: boolean }; result: Block | null };
+  spq_getBlock: { params: { block_id: BlockId; bodies?: boolean; releases?: boolean; raw?: boolean }; result: Block | null };
   spq_getTransactionStatus: { params: { hash: Hex; at?: Hex }; result: TxStatus };
   spq_submitTransaction: { params: { transaction: Hex }; result: SubmitResult };
 }
@@ -267,6 +265,55 @@ export const isTooLarge = (e: unknown): e is RpcError => e instanceof RpcError &
 
 /** The node's limit on calls in one batch. */
 export const MAX_BATCH = 50;
+
+function counter(value: unknown): number {
+  const n = Number(value);
+  if (typeof value !== "string" || !/^\d+$/.test(value) || !Number.isSafeInteger(n)) {
+    throw new RangeError("Invalid or unsafe RPC counter: " + value);
+  }
+  return n;
+}
+
+function normalize(method: string, value: any, bodies: boolean) {
+  if (value == null) return value;
+  const tip = () => ({ ...value.tip, height: counter(value.tip.height) });
+  switch (method) {
+    case "spq_getNetwork":
+      return { ...value, network_id: counter(value.network_id), funded_accounts: counter(value.funded_accounts ?? "0"),
+        block_interval_secs: counter(value.block_interval_secs), max_future_timestamp_secs: counter(value.max_future_timestamp_secs),
+        delay_params: { ...value.delay_params, block_release_gas_limit: counter(value.delay_params.block_release_gas_limit) } };
+    case "spq_getTip":
+      return { ...value, height: counter(value.height), timestamp: counter(value.timestamp) };
+    case "spq_getAccount": {
+      const p = value.config.pending_change;
+      const a = value.alert;
+      return { ...value, tip: tip(), nonce: counter(value.nonce),
+        config: { ...value.config, pending_change: p && { ...p, requested_at: counter(p.requested_at),
+          own_due_time: counter(p.own_due_time), expected_activation_at: counter(p.expected_activation_at) } },
+        alert: a && { level: a.level, raised_at: counter(a.level_set_at), lowering_allowed_at: counter(a.level_set_at) + DELAYS[a.level] } };
+    }
+    case "spq_getTransactionStatus": {
+      const i = value.inclusion, d = value.delayed;
+      if (!i) return { tip: tip(), status: "unknown" };
+      return { tip: tip(), status: "included", block_hash: i.hash, height: counter(i.height), position: i.position,
+        depth: counter(i.depth), delayed: d && { state: d.outcome === null ? "waiting" : d.outcome === "accepted" ? "released" : "dropped",
+          release_time: counter(d.release_time), reason: d.reason, block_hash: d.release_block?.hash ?? null } };
+    }
+    case "spq_getBlock": {
+      const { tx_entries: entries, ...header } = value;
+      return { ...header, tx_entries: entries, height: counter(value.height), timestamp: counter(value.timestamp), gas: counter(value.gas_used),
+        tx_hashes: entries.map((e: any) => e.tx_hash),
+        signer_counts: bodies ? entries.map((e: any) => e.sender_signers.length + e.guardian_signers.length) : [],
+        transactions: !bodies ? undefined : entries.some((e: any) => !e.body) ? null : entries.map(({ tx_hash, body, effect }: any) => ({
+          ...body, hash: tx_hash, nonce: counter(body.nonce), transfers: body.transfers ?? [],
+          action: body.action === "transfer" ? "transfers" : body.action === "change_config" ? "change_definition" : body.action,
+          effect: effect ?? null, release_time: null,
+        })),
+        releases: value.releases?.map((r: any) => ({ hash: r.tx_hash, outcome: r.outcome === "accepted" ? "released" : "dropped", reason: null, release_time: null })) ?? value.releases };
+    }
+    default: return value;
+  }
+}
 
 export class SpqClient {
   private nextId = 1;
@@ -304,7 +351,7 @@ export class SpqClient {
       jsonrpc: "2.0",
       id: this.nextId++,
       method: c.method,
-      ...(c.params === undefined ? {} : { params: c.params }),
+      ...(c.params === undefined ? {} : { params: "block_id" in c.params ? { ...c.params, block_id: String(c.params.block_id) } : c.params }),
     }));
     const response = await this.fetchImpl(this.url, {
       method: "POST",
@@ -331,7 +378,7 @@ export class SpqClient {
       const item = byId.get(r.id);
       if (!item) return new RpcError(-32603, `no answer to ${r.method}`);
       if (item.error) return new RpcError(item.error.code, item.error.message, item.error.data);
-      return item.result;
+      return normalize(r.method, item.result, !!(r.params && "bodies" in r.params && r.params.bodies));
     });
   }
 
@@ -356,17 +403,12 @@ export class SpqClient {
 }
 
 const HASH = /^0x[0-9a-f]{64}$/;
-/** Whether `s` is a hash or an address as the node writes them: 0x and 64 lowercase hex digits. */
-/**
- * The first of `addresses` with no transaction in the pool, and its nonce, read in one batch; or
- * undefined if every one is busy. The node holds one transaction per account until a block includes
- * it: a second one from a busy account is refused (MARGIN_NOT_MET at the same nonce, NONCE_AHEAD
- * at the next), so payers that serve many people, such as the devnet faucet, rotate over several.
- */
+/** The pool is private. Rotate candidates and let submission decide admission. */
 export async function idleAccount(client: SpqClient, addresses: Hex[]): Promise<{ address: Hex; nonce: number } | undefined> {
-  const accounts = await client.batch(addresses.map((address) => ({ method: "spq_getAccount" as const, params: { address } })));
-  const i = accounts.findIndex((a) => !(a instanceof RpcError) && !(a as Account).pool_tx);
-  return i < 0 ? undefined : { address: addresses[i], nonce: (accounts[i] as Account).nonce };
+  if (!addresses.length) return undefined;
+  const address = addresses[Math.floor(Math.random() * addresses.length)];
+  const { nonce } = await client.account(address);
+  return { address, nonce };
 }
 
 export function isHash(s: string): s is Hex {
@@ -383,7 +425,7 @@ export const GAS = {
   recordCreate: 20_000,
   delayedRow: 20_000,
   /** The body without its action's payload, and with the byte that says it has no metadata. */
-  minBodyBytes: 84,
+  minBodyBytes: 75,
   metadataBytes: 32,
   transferBytes: 48,
 } as const;
@@ -391,22 +433,29 @@ export const GAS = {
 export interface GasInputs {
   action: TxBody["action"];
   transfers: number;
-  /** One, or two when the guardian signs too. */
+  /** Total number of sender and guardian signers. */
   signatures: number;
+  policy?: Definition;
   delayed: boolean;
   /** Whether it carries metadata. */
   metadata?: boolean;
 }
 
-/**
- * Gas of a transaction that creates (or, delayed, pays for) `createdRecords` account records
- * (ledger_core `action_gas`). For `change_definition` it is a lower bound: the API does not give
- * the change, whose bytes and resulting definition are charged too.
- */
+/** AccountPolicy::encoded_size. Proposed policies always supply their logical keys. */
+function policyBytes(p: Definition): number {
+  if (!p.keys) throw new Error("Missing proposal keys");
+  return 7 + p.keys.length + 33 * p.keys.reduce((n, k) => n + k.slots.length, 0)
+    + 3 * (p.transfer_triplets.length + p.change_config_triplets.length)
+    + 32 * (Number(!!p.guardian) + p.watchers.length)
+    + Number(p.threshold_as_guardian !== null) + Number(p.threshold_as_watcher !== null);
+}
+
+/** Gas for the decoded action, or a lower bound if the policy is unavailable. */
 export function txGas(tx: GasInputs, createdRecords = 0): number {
-  const payloadBytes = { transfers: 1 + tx.transfers * GAS.transferBytes, change_definition: 7, alert: 1 }[tx.action];
+  const size = tx.action === "change_definition" && tx.policy ? policyBytes(tx.policy) : 0;
+  const payloadBytes = { transfers: 2 + tx.transfers * GAS.transferBytes, change_definition: 1 + size, alert: 1 }[tx.action];
   return (
-    tx.signatures * GAS.signature +
+    tx.signatures * GAS.signature + size * 64 +
     (1 + tx.transfers) * GAS.balanceChange +
     (GAS.minBodyBytes + payloadBytes + (tx.metadata ? GAS.metadataBytes : 0)) * GAS.bodyByte +
     (tx.delayed ? GAS.delayedRow : 0) +

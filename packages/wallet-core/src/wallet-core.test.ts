@@ -15,7 +15,7 @@ const FIRST = { scheme: "SLH-BLAKE2s-128s", index: 0 };
 // Upstream's docs/wallet_key_derivation_vectors.json, at the commit in ../signer/SOURCE.md.
 const VECTORS = JSON.parse(readFileSync(new URL("./wallet_key_derivation_vectors.json", import.meta.url), "utf8"));
 
-// spq_getNetwork.delay_params.watchtowers of a local devnet (network 1, 256 funded accounts).
+// Regression addresses from the previous devnet.
 const WATCHTOWERS = [
   "0x9c4dd3359587adf706e60c3b69ac81883c1541ea81f530372d4953d8cc3c08c1",
   "0xbfc46a55d74668a2ac93821f3286804a74353d84b2c8f3a66a8ae9193fbb4027",
@@ -64,12 +64,17 @@ test("the seed gives a signer key whose address is stable", async () => {
   const recipient = "0x" + "ab".repeat(32);
   const request = { network: 1, nonce: 1, price: "10", priority: "2", transfers: [{ recipient, amount: "5" }] };
   const signed = signTransfer(key, request);
-  const view = decode(signed.raw);
+  const view = decode(signed.raw, 1);
+  assert.equal(decode(signed.raw, 2).signaturesVerify, false);
   assert.equal(view.sender, key.address);
+  const lower = "0x" + "11".repeat(32);
+  const multi = signTransfer(key, { ...request, transfers: [...request.transfers, { recipient: lower, amount: "3" }, ...request.transfers] });
+  assert.deepEqual(decode(multi.raw, 1).transfers, [{ recipient: lower, amount: "3" }, { recipient, amount: "10" }]);
+  assert.throws(() => signTransfer(key, { ...request, transfers: [{ recipient: key.address, amount: "1" }] }));
   assert.equal(view.signaturesVerify, true);
   assert.deepEqual(view.transfers, request.transfers);
-  // The 133-byte body (no metadata), the signer set's byte, then the scheme, the key and the signature.
-  assert.equal(signed.transactionBytes, 133 + 1 + 1 + 32 + 7856);
+  // The 125-byte body (no metadata), two signer counts, then the scheme, the key and the signature.
+  assert.equal(signed.transactionBytes, 125 + 2 + 1 + 32 + 7856);
   assert.equal(view.metadata, null);
   // Our gas schedule is the signer's, and a first transaction costs what a later one does.
   const first = { ...request, nonce: 0 };
@@ -78,16 +83,14 @@ test("the seed gives a signer key whose address is stable", async () => {
   assert.equal(preview(key, first, [recipient], "1", "1000000").gas, txGas(gas, 1));
   // Metadata is signed with the body and charged as its 32 bytes.
   const metadata = "0x" + "5a".repeat(32);
-  assert.equal(decode(signTransfer(key, { ...request, metadata }).raw).metadata, metadata);
+  assert.equal(decode(signTransfer(key, { ...request, metadata }).raw, 1).metadata, metadata);
   assert.equal(preview(key, { ...request, metadata }, [], "1", "1000000").gas, txGas({ ...gas, metadata: true }));
 });
 
-test("funded accounts are the devnet's: checked against the whitelist a node answers", () => {
+test("funded accounts are the devnet's: checked against pinned addresses", () => {
   const net = {
     network_id: 1, schemes: [2], block_interval_secs: 10,
-    delay_params: { min_transfer_delay_seconds: 180, max_transfer_delay_seconds: 172_800 },
   } as NetworkInfo;
-  // Of 256 funded accounts, the watchtowers spq_getNetwork lists are 248, 250 and 252.
   assert.equal(WATCHTOWERS.includes(fundedKey(net, 248).address), true);
   assert.equal(fundedKey(net, 254).guardian, undefined);
   assert.equal(fundedKey(net, 255).guardian, fundedKey(net, 0).address);

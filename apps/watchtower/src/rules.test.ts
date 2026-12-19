@@ -35,19 +35,12 @@ test("burst: from the limit on", () => {
   assert.deepEqual(rules({ recent: 5 }), ["burst"]);
 });
 
-test("the level raised: none when the transfer waits long enough, higher when the active alert ends too soon", () => {
-  const delays = [300, 600, 1200];
-  const raise = (active: [level: number, raised: number] | null, at: number, level: number, release = at + 180) =>
-    levelToRaise(active && { level: active[0], raised_at: active[1], expires_at: active[1] + delays[active[0] - 1] }, at, level, release, delays);
-  assert.equal(raise(null, 0, 1), 1);
-  assert.equal(raise(null, 0, 2), 2);
-  assert.equal(raise(null, 0, 1, 86_400), 0); // the account's own delay is already longer
-  assert.equal(raise([2, 10], 0, 1), 0); // covered
-  assert.equal(raise([1, 10], 0, 2), 2);
-  assert.equal(raise([1, 0], 20, 2), 2); // 20 s short of the full step: not worth level 3
-  assert.equal(raise([2, 0], 20, 2), 0);
-  assert.equal(raise([1, 0], 240, 1), 2); // level 1 ends 60 s later: too soon
-  assert.equal(raise([2, 0], 500, 2), 3);
-  assert.equal(raise([2, 0], 1100, 2), 3); // too soon as well, but the most there is
-  assert.equal(raise([3, 0], 1100, 2), 0); // nothing above
+test("persistent alerts do not expire and only valid raises are submitted", () => {
+  const delays = [600, 1800, 7200, 21600];
+  const old = { level: 3, raised_at: 1, lowering_allowed_at: 7201 };
+  assert.equal(levelToRaise(null, 0, 2, 600, delays), 0);
+  assert.equal(levelToRaise(null, 0, 3, 600, delays), 3);
+  assert.equal(levelToRaise(old, 9000, 3, 9600, delays), 0);
+  assert.equal(levelToRaise(old, 9000, 4, 9600, delays), 4);
+  assert.equal(levelToRaise(null, 0, 4, 21600, delays), 0);
 });

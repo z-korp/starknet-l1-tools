@@ -7,9 +7,7 @@ import { AddrLink, BlockLink, Canonical, DelayedPill, Fee, NotExposed, TxLink } 
 function StatusPill({ s }: { s: any }) {
   if (!s) return <span className="pill muted">node unreachable</span>;
   if (s.status === "included") return <span className="pill ok">included · depth {s.depth}</span>;
-  if (s.status === "pool") return <span className="pill warn">in pool{s.price_below_base ? " · price below base price" : ""}</span>;
-  if (s.status === "waiting") return <span className="pill warn">waiting beside the pool</span>;
-  return <span className="pill muted">unknown to the node</span>;
+  return <span className="pill muted">not included on the current chain</span>;
 }
 
 const ACTIONS: Record<string, string> = { transfers: "transfer", change_definition: "account config change", alert: "watchtower alert" };
@@ -19,11 +17,11 @@ function Execution({ t, s }: { t: any; s: any }) {
   if (t.action !== "transfers") return <>{ACTIONS[t.action]}: no transfer</>;
   if (t.effect === "paid") return <>paid in its block</>;
   const d = s?.delayed;
-  if (!d) return <>delayed <DelayedPill state={t.delayed} /> <span className="note">queued until {utc(t.release_time)} at its request</span></>;
+  if (!d) return <>delayed <DelayedPill state={t.delayed} /></>;
   return (
     <>
       delayed <DelayedPill state={d.state} />{" "}
-      {d.state === "waiting" && <>release from {utc(d.release_time)}{d.release_time > t.release_time && <span className="note"> (moved by a watchtower alert; was {utc(t.release_time)})</span>}</>}
+      {d.state === "waiting" && <>release from {utc(d.release_time)}</>}
       {d.state === "dropped" && <>{d.reason === "canceled" ? "canceled by a config change" : "insufficient funds"}, nothing was paid</>}
       {d.block_hash && <> · in block <BlockLink hash={d.block_hash} /></>}
     </>
@@ -60,15 +58,16 @@ export default async function TxPage({ params }: { params: Promise<{ hash: strin
               <dt>Execution</dt><dd><Execution t={t} s={status} /></dd>
               {t.alerts.length > 0 && (
                 <>
-                  <dt>Possible alerts</dt>
+                  <dt>Watcher history</dt>
                   <dd>
                     {t.alerts.map((a: any) => (
-                      <div key={a.hash}>alert level {a.level} of watchtower <AddrLink address={a.watchtower} />, until {utc(a.expires_at)} · <TxLink hash={a.hash} /></div>
+                      <div key={a.hash}>alert level {a.level} of watchtower <AddrLink address={a.watchtower} />, may lower from {utc(a.expires_at)} · <TxLink hash={a.hash} /></div>
                     ))}
                   </dd>
                 </>
               )}
-              {t.alert_level && <><dt>Alert</dt><dd>level {t.alert_level}, until {utc(t.alert_expires_at)}</dd></>}
+              {t.alert_level === 0 && <><dt>Alert</dt><dd>cleared</dd></>}
+              {t.alert_level > 0 && <><dt>Alert</dt><dd>level {t.alert_level}, may lower from {utc(t.alert_expires_at)}</dd></>}
               <dt>Signature</dt><dd><NotExposed what="signature" /></dd>
             </>
           )}

@@ -1,3 +1,5 @@
+> Historical notes for the previous node. See [the 817082f port](upstream-817082f.md) for the current formats.
+
 # A user wallet for Starknet L1: design notes
 
 Starting point: the upstream demo wallet's signer (`devtools/demo-wallet/signer`, `ledger_core` compiled to

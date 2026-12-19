@@ -25,6 +25,7 @@ const net = await (async () => {
 initSignerSync({ module: readFileSync(createRequire(import.meta.url).resolve("@zkorp/spq-wallet-core/signer.wasm")) });
 
 const config: Config = {
+  network: net.network_id,
   nodeUrl: NODE_URL,
   indexerUrl: env("INDEXER_URL", "http://127.0.0.1:8787"),
   maxBodyBytes: Number(env("MAX_BODY_BYTES", "32768")),
@@ -48,13 +49,12 @@ server.listen(port, () => console.log(`gateway on :${port} -> ${NODE_URL} (netwo
 
 // The funded accounts' keys are public (derived from the network id): transactions from them are the faucet.
 // Reads do not wait for them. An error in the worker ends the process, which is then started again.
-new Worker(new URL("./funded.ts", import.meta.url), { workerData: net }).on("message", (funded: Set<string>) => {
-  // The network's watchtowers are funded accounts: a list without them is not the node's, and the faucet's limits would
-  // not apply. A restart would derive the same one: reads go on, transactions stay refused.
-  // shortcut: they all have one scheme when a network has two; check an account of each before running such a network.
-  const { watchtowers } = net.delay_params;
-  if (!watchtowers.length || !watchtowers.every((w) => funded.has(w))) {
-    return console.error(`the ${funded.size} faucet accounts derived are not the node's: no transaction is accepted`);
+new Worker(new URL("./funded.ts", import.meta.url), { workerData: net }).on("message", async (funded: Set<string>) => {
+  // Check a public genesis account of each enabled scheme before accepting submissions.
+  const sample = [...funded].slice(0, net.schemes.length);
+  const accounts = await Promise.all(sample.map(a => node.account(a as `0x${string}`).catch(() => null)));
+  if (!sample.length || funded.size !== net.funded_accounts || accounts.some((a, i) => !a?.exists || a.address !== sample[i])) {
+    return console.error("Incomplete funded address list: no transaction is accepted");
   }
   config.fundedAccounts = funded;
   console.log(`${funded.size} faucet accounts after ${Math.round(performance.now() / 1000)} s: transactions accepted`);

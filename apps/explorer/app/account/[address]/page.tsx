@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { isHash, type Account, type Definition, type Hex } from "@zkorp/spq-client";
+import { DELAYS, isHash, type Account, type Definition, type Hex } from "@zkorp/spq-client";
 import { indexer, maybe, node } from "@/lib/data";
 import { amount, ago, duration, utc } from "@/lib/format";
 import { AddrLink, DelayedPill, Fee, TxLink } from "../../ui";
@@ -10,21 +10,13 @@ function Config({ config }: { config: Account["config"] }) {
   const p = config.pending_change;
   return (
     <dl className="kv">
-      <dt>Keys</dt><dd>{c.threshold} of {c.key_hashes.length}</dd>
-      <dt>Transfer delay</dt><dd>{duration(c.transfer_delay_seconds)}</dd>
-      <dt>Owner&apos;s change delay</dt><dd>{duration(c.owner_delay_seconds)}</dd>
-      <dt>Recovery delay</dt><dd>{c.recovery_delay_seconds === null ? "recovery off" : duration(c.recovery_delay_seconds)}</dd>
+      {([["Transfer", c.transfer_triplets], ["Config change", c.change_config_triplets]] as const).map(([name, rows]) =>
+        rows.map((row, i) => <div key={name + i}>
+          <dt>{name} #{i}</dt><dd>{row.owner_threshold} of {c.keys?.length ?? 1}{row.guardian_required && " + guardian"} ? {duration(DELAYS[row.delay])}</dd>
+        </div>))}
       <dt>Guardian</dt><dd>{c.guardian ? <AddrLink address={c.guardian} /> : "none"}</dd>
-      <dt>Watchtowers</dt><dd>{c.watchtowers.length ? c.watchtowers.map((w) => <div key={w}><AddrLink address={w} /></div>) : "none"}</dd>
-      {p && !p.due && (
-        <>
-          <dt>Pending change</dt>
-          <dd>
-            {Object.keys(p.change).map((k) => k.replace(/_seconds$/, "").replaceAll("_", " ")).join(", ") || "nothing but the cancel count"}, signed by {p.signer_set}, in force from {utc(Math.max(p.own_due_time, p.held_until ?? 0))}
-            {p.held_until !== null && <> <span className="pill warn">held by an alert</span></>} · transfers refused until then
-          </dd>
-        </>
-      )}
+      <dt>Watchtowers</dt><dd>{c.watchers.length ? c.watchers.map(w => <div key={w}><AddrLink address={w} /></div>) : "none"}</dd>
+      {p && <><dt>Pending change</dt><dd>Row {p.triplet_index}, expected at {utc(p.expected_activation_at)}. Transfers blocked until activation.</dd></>}
     </dl>
   );
 }
@@ -34,12 +26,12 @@ function Alerts({ own, watchtowers, now }: { own: Account["alert"]; watchtowers:
   const active = [
     ...(own ? [{ who: "This account", alert: own }] : []),
     ...watchtowers.flatMap((w) => (w.alert ? [{ who: <AddrLink address={w.address} />, alert: w.alert }] : [])),
-  ].filter((a) => now < a.alert.expires_at);
+  ];
   if (!active.length) return <p className="note">No active alert{watchtowers.length ? " from this account's watchtowers" : ""}.</p>;
   return (
     <>
       {active.map((a, i) => (
-        <p key={i}>{a.who} <span className="pill bad">alert level {a.alert.level}</span> since {utc(a.alert.raised_at)}, until {utc(a.alert.expires_at)}</p>
+        <p key={i}>{a.who} <span className="pill bad">alert level {a.alert.level}</span> since {utc(a.alert.raised_at)}, may lower from {utc(a.alert.lowering_allowed_at)}</p>
       ))}
     </>
   );
@@ -49,7 +41,7 @@ function Alerts({ own, watchtowers, now }: { own: Account["alert"]; watchtowers:
 async function namedBy(watchtower: Hex, listed: Hex[]): Promise<Hex[]> {
   const accounts = await node.batch(listed.map((address) => ({ method: "spq_getAccount", params: { address } })));
   // A failed read is an RpcError: no config.
-  return listed.filter((_, i) => (accounts[i] as Partial<Account>).config?.in_force.watchtowers.includes(watchtower));
+  return listed.filter((_, i) => (accounts[i] as Partial<Account>).config?.in_force.watchers.includes(watchtower));
 }
 
 export default async function AccountPage({
@@ -70,7 +62,7 @@ export default async function AccountPage({
   // An alert is its watchtower's own record: the accounts that name it wait on it.
   const [tip, watchtowers] = await Promise.all([
     live && maybe(node.tip()),
-    live?.config ? maybe(Promise.all(live.config.in_force.watchtowers.map((w) => node.account(w)))) : [],
+    live?.config ? maybe(Promise.all(live.config.in_force.watchers.map((w) => node.account(w)))) : [],
   ]);
   const clients = idx?.named_by.length ? await maybe(namedBy(address, idx.named_by)) : [];
   const history: any[] = idx?.history ?? [];
@@ -86,7 +78,6 @@ export default async function AccountPage({
               <dt>Balance</dt><dd><b>{amount(live.balance)}</b> <span className="note">at height {live.tip.height}, read from the node</span></dd>
               <dt>Nonce</dt><dd>{live.nonce}</dd>
               <dt>Record</dt><dd>{live.exists ? "exists" : <span className="pill muted">no record (never received anything)</span>}</dd>
-              <dt>Pending</dt><dd>{live.pool_tx ? <TxLink hash={live.pool_tx} /> : "nothing in the pool"}</dd>
             </>
           ) : (
             <><dt>Balance</dt><dd><span className="pill bad">node unreachable</span></dd></>
@@ -132,7 +123,7 @@ export default async function AccountPage({
                     {h.direction === "sent" ? <span className="pill warn">out</span> : <span className="pill ok">in</span>}
                     {h.delayed && <> <DelayedPill state={h.delayed} /></>}
                   </td>
-                  <td>{h.action === "alert" ? <>alert{h.alert_level && <> level {h.alert_level}, until {utc(h.alert_expires_at)}</>}</> : h.action === "change_definition" ? "config change" : h.direction === "sent" ? `${h.transfer_count} recipient(s)` : <AddrLink address={h.counterparty} />}</td>
+                  <td>{h.action === "alert" ? <>alert{h.alert_level === 0 && " cleared"}{h.alert_level > 0 && <> level {h.alert_level}, may lower from {utc(h.alert_expires_at)}</>}</> : h.action === "change_definition" ? "config change" : h.direction === "sent" ? `${h.transfer_count} recipient(s)` : <AddrLink address={h.counterparty} />}</td>
                   <td className="num">{h.amount !== "0" && (h.direction === "sent" ? "−" : "+")}{amount(h.amount)}</td>
                   <td className="num">{h.direction === "sent" ? <Fee value={h.fee_burned === null ? null : String(BigInt(h.fee_burned) + BigInt(h.fee_priority))} /> : ""}</td>
                 </tr>

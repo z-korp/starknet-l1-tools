@@ -107,7 +107,7 @@ test("storing a block costs the block, not what its recipients have waiting", as
   const top: Block = {
     hash: h("b", 20_000) as Hex, height: 20_000, parent_hash: h("b", 19_999) as Hex, timestamp: 20_000, gas: 1_000_000, base_price: "1",
     reward_address: h("cc", 0) as Hex, tx_list_commitment: h("dd", 0) as Hex, release_commitment: h("dd", 0) as Hex, tx_hashes: txs.map((t) => t.hash),
-    tx_key_hashes: txs.map(() => ({ owner: h("aa", 2) as Hex, guardian: null })), transactions: txs, releases: [],
+    signer_counts: txs.map(() => 1), transactions: txs, releases: [],
   };
   const node = {
     tip: async () => ({ hash: top.hash, height: top.height, timestamp: 0, next_base_price: "1" }),

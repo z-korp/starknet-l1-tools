@@ -1,5 +1,5 @@
 import { readFileSync, writeFileSync } from "node:fs";
-import { SpqClient, unsupported, type Hex, type TxBody } from "@zkorp/spq-client";
+import { DELAYS, SpqClient, unsupported, type Hex, type TxBody } from "@zkorp/spq-client";
 import { examine, levelToRaise, type Limits } from "./rules.ts";
 
 const env = (name: string, d: number) => {
@@ -30,20 +30,16 @@ const log = (...parts: string[]) => console.log([new Date().toISOString(), ...pa
 const net = await node.network();
 const why = unsupported(net);
 if (why) throw new Error(why);
-const me = (process.env.WATCHTOWER_ADDRESS ?? net.delay_params.watchtowers[0]) as Hex;
-if (!net.delay_params.watchtowers.includes(me)) throw new Error(`${me} is not on the network's watchtower list`);
-
-/** The watchtower's key. A dry run never loads the signer: it has nothing to sign an alert with. */
-async function liveKey() {
-  const { fundedKey, initSignerSync } = await import("@zkorp/spq-wallet-core/signer");
-  initSignerSync({ module: readFileSync(new URL(import.meta.resolve("@zkorp/spq-wallet-core/signer.wasm"))) });
-  // A devnet's watchtowers are three of its funded accounts: their keys are public.
-  const key = [248, 250, 252].map((i) => fundedKey(net, i)).find((k) => k.address === me);
-  if (!key) throw new Error(`no key for ${me}: only a devnet's funded watchtowers have a public one`);
-  return key;
+// The network no longer publishes a watcher list. Reserve even demo accounts.
+const { fundedKey, initSignerSync } = await import("@zkorp/spq-wallet-core/signer");
+initSignerSync({ module: readFileSync(new URL(import.meta.resolve("@zkorp/spq-wallet-core/signer.wasm"))) });
+const me = (process.env.WATCHTOWER_ADDRESS ?? fundedKey(net, 248).address) as Hex;
+const key = mode === "--live" ? [248, 250, 252].filter(i => i < net.funded_accounts)
+  .map(i => fundedKey(net, i)).find(k => k.address === me) : null;
+if (mode === "--live" && (!key || (await node.account(me)).config.in_force.threshold_as_watcher !== 1)) {
+  throw new Error("Live mode needs a funded demo account with the watcher role enabled");
 }
-const key = mode === "--live" ? await liveKey() : null;
-const delays = net.delay_params.alert_delays_seconds;
+const delays = DELAYS.slice(1, 10);
 log(key ? "LIVE: alerts are sent" : "DRY RUN: nothing is sent (--live to send)", `watchtower ${me}`);
 
 /** The delayed transactions read so far, of the accounts that name this watchtower. */
@@ -87,7 +83,7 @@ async function newRecipientsOf(hash: Hex): Promise<string[] | null> {
 async function read(tx: TxBody, at: number) {
   if (tx.effect !== "delayed" || seen.has(tx.hash)) return;
   const sender = await node.account(tx.sender);
-  if (!sender.config.in_force.watchtowers.includes(me)) return;
+  if (!sender.config.in_force.watchers.includes(me)) return;
   const s = await node.transactionStatus(tx.hash);
   if (s.status !== "included") return; // a reorg under way: read again with the new blocks
   // Read back, and settled since: it only counts for a burst.
@@ -107,10 +103,11 @@ async function read(tx: TxBody, at: number) {
 }
 
 /** Raises at most one alert: the highest level a waiting flagged transfer still needs. */
+let submittedAt: Hex | undefined;
 async function raise() {
   const [own, tip] = await Promise.all([node.account(me), node.tip()]);
-  if (own.pool_tx) return; // an alert of ours waits for its block
-  const active = own.alert && tip.timestamp < own.alert.expires_at ? own.alert : null;
+  if (submittedAt === tip.hash) return;
+  const active = own.alert;
   let level = 0;
   let because = "";
   for (const [hash, f] of flagged) {
@@ -138,9 +135,10 @@ async function raise() {
   }
   const price = String(BigInt(tip.next_base_price) * 2n + 1n);
   const signed = JSON.parse(key.signAction(JSON.stringify({
-    network: net.network_id, nonce: own.nonce, price, priority: "1", signerSet: "owner", action: { kind: "alert", level },
+    network: net.network_id, nonce: own.nonce, price, priority: "1", signingMode: "owner", action: { kind: "alert", level },
   })));
   await node.submitTransaction(signed.raw);
+  submittedAt = tip.hash;
   log("RAISED", ...what, `alert ${signed.hash}`);
 }
 

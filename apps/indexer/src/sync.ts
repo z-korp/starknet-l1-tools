@@ -1,5 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
-import { RpcError, type Block, type Call, type Hex, type SpqClient, GAS, isTooLarge, txGas, feeSplit } from "@zkorp/spq-client";
+import { DELAYS, RpcError, type Block, type Call, type Hex, type SpqClient, GAS, isTooLarge, txGas, feeSplit } from "@zkorp/spq-client";
 import { tx } from "./db.ts";
 
 export type Node = Pick<SpqClient, "tip" | "batch">;
@@ -131,10 +131,18 @@ function storeBlock(db: DatabaseSync, block: Block) {
       t.hash, block.hash, position, t.sender, t.version, t.nonce, t.price, t.priority, t.action, t.effect,
       t.release_time, total.toString(), gas, leastGas(block, position), fees?.burned.toString() ?? null, fees?.priority.toString() ?? null, block.height, t.metadata,
     );
+    if (t.level !== undefined) {
+      db.prepare("UPDATE txs SET alert_level=?, alert_expires_at=? WHERE block_hash=? AND position=?")
+        .run(t.level, t.level ? block.timestamp + DELAYS[t.level] : null, block.hash, position);
+    }
     t.transfers.forEach((x, idx) => insertTransfer.run(t.hash, block.hash, idx, x.recipient, x.amount, block.height));
   });
   const insertRelease = db.prepare("INSERT INTO releases (block_hash, idx, tx_hash, sender, outcome, release_time) VALUES (?, ?, ?, ?, ?, ?)");
-  block.releases?.forEach((r, idx) => insertRelease.run(block.hash, idx, r.hash, r.sender, r.outcome, r.release_time));
+  const source = db.prepare("SELECT t.sender FROM txs t JOIN blocks b ON b.hash=t.block_hash WHERE t.hash=? AND b.canonical=1");
+  block.releases?.forEach((r, idx) => {
+    r.sender ??= source.get(r.hash)?.sender as Hex | undefined;
+    insertRelease.run(block.hash, idx, r.hash, r.sender ?? null, r.outcome, r.release_time);
+  });
   // A delayed transfer gives its recipients a record when it is released, not when it is requested.
   const recipientsOf = db.prepare("SELECT DISTINCT recipient FROM transfers WHERE tx_hash = ?");
   const hasRecord = db.prepare(RECORD);
@@ -148,7 +156,7 @@ function storeBlock(db: DatabaseSync, block: Block) {
   };
   for (const t of txs) if (t.effect === "paid") for (const x of t.transfers) pay(t.sender, x.recipient);
   for (const r of block.releases ?? []) {
-    if (r.outcome === "released") for (const x of recipientsOf.all(r.hash)) pay(r.sender, x.recipient as string);
+    if (r.sender && r.outcome === "released") for (const x of recipientsOf.all(r.hash)) pay(r.sender, x.recipient as string);
   }
   if (block.transactions && priorityTotal !== null) {
     db.prepare("UPDATE blocks SET priority_fees = ? WHERE hash = ?").run(String(priorityTotal), block.hash);
@@ -161,11 +169,11 @@ const RECORD = `SELECT 1 FROM records r JOIN blocks b ON b.hash = r.block_hash W
 /** The least gas the block's transaction at `position` can have used: exact unless it created records or changed a config. */
 function leastGas(block: Block, position: number): number {
   const t = block.transactions![position];
-  const { owner, guardian } = block.tx_key_hashes[position];
   return txGas({
     action: t.action,
     transfers: t.transfers.length,
-    signatures: Number(owner !== null) + Number(guardian !== null),
+    signatures: block.signer_counts[position],
+    policy: t.proposed_config,
     delayed: t.effect === "delayed",
     metadata: t.metadata !== null,
   });
@@ -174,7 +182,7 @@ function leastGas(block: Block, position: number): number {
 /**
  * Each transaction's gas, or null where the index cannot tell. The API gives only the block's
  * total; a transaction's gas depends on how many recipients had no record yet (GAS.recordCreate
- * each), and a config change's on the change, which the API does not show. The block's gas says
+ * each), and a config change's on the change, if its proposal is unavailable. The block's gas says
  * how many records it created; we give them to the transactions whose recipients the index has
  * never seen, and only when that is unambiguous.
  */
@@ -201,11 +209,11 @@ export function txGases(db: DatabaseSync, block: Block): (number | null)[] {
     return n;
   });
   const total = unseen.reduce((a, b) => a + b, 0);
-  const changes = txs.filter((t) => t.action === "change_definition").length;
+  const changes = txs.filter((t) => t.action === "change_definition" && !t.proposed_config).length;
   if (changes) {
     // Only a lone change among transactions that created nothing can be given the rest.
     const rest = changes === 1 && total === 0 ? slack : null;
-    return txs.map((t, i) => (t.action !== "change_definition" ? (unseen[i] ? null : least[i]) : rest === null ? null : least[i] + rest));
+    return txs.map((t, i) => (t.action !== "change_definition" || t.proposed_config ? (unseen[i] ? null : least[i]) : rest === null ? null : least[i] + rest));
   }
   if (slack % GAS.recordCreate === 0) {
     if (total === slack / GAS.recordCreate) return least.map((g, i) => g + unseen[i] * GAS.recordCreate);
@@ -223,7 +231,7 @@ function touched(db: DatabaseSync, blockHashes: Hex[]): Hex[] {
     `SELECT reward_address AS a FROM blocks WHERE hash = ?1
      UNION SELECT sender FROM txs WHERE block_hash = ?1
      UNION SELECT recipient FROM transfers WHERE block_hash = ?1
-     UNION SELECT sender FROM releases WHERE block_hash = ?1
+     UNION SELECT sender FROM releases WHERE block_hash = ?1 AND sender IS NOT NULL
      UNION SELECT x.recipient FROM releases r JOIN transfers x ON x.tx_hash = r.tx_hash WHERE r.block_hash = ?1`,
   );
   return blockHashes.flatMap((h) => q.all(h).map((r) => r.a as Hex));
@@ -241,19 +249,13 @@ async function refreshAccounts(db: DatabaseSync, node: Node, addresses: Hex[]) {
   );
   const forget = db.prepare("DELETE FROM watched WHERE account = ?");
   const watch = db.prepare("INSERT OR IGNORE INTO watched (account, watchtower) VALUES (?, ?)");
-  // The account holds its last alert only, and its nonce says whether that was its last transaction: if not, the level stays unknown.
-  const setAlert = db.prepare(
-    `UPDATE txs SET alert_level = ?, alert_expires_at = ? WHERE sender = ? AND nonce = ? AND action = 'alert'
-       AND (SELECT canonical FROM blocks WHERE hash = block_hash) = 1`,
-  );
   tx(db, () => {
     for (const a of answers) {
       if (a instanceof RpcError || !a) continue; // left as it was; the next block touching it refreshes it
       const acc = a as import("@zkorp/spq-client").Account;
-      upsert.run(acc.address, acc.exists ? 1 : 0, acc.balance, acc.nonce, acc.pool_tx, acc.tip.height, acc.tip.hash);
+      upsert.run(acc.address, acc.exists ? 1 : 0, acc.balance, acc.nonce, null, acc.tip.height, acc.tip.hash);
       forget.run(acc.address);
-      for (const w of [...acc.config.in_force.watchtowers, ...(acc.config.pending_change?.change.watchtowers ?? [])]) watch.run(acc.address, w);
-      if (acc.alert) setAlert.run(acc.alert.level, acc.alert.expires_at, acc.address, acc.nonce - 1);
+      for (const w of [...acc.config.in_force.watchers, ...(acc.config.pending_change?.proposed_config.watchers ?? [])]) watch.run(acc.address, w);
     }
   });
 }

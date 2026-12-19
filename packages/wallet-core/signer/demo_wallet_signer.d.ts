@@ -15,7 +15,7 @@ export class WalletKey {
     [Symbol.dispose](): void;
     /**
      * The action `request_json` asks for, signed by this key as the owner of its own account
-     * and by `guardian`'s as its guardian: what the signer set `both` carries. A request of
+     * and by `guardian`'s as its guardian: what the signing mode `both` carries. A request of
      * another set is signed as [`Self::sign_action`] signs it, without `guardian`.
      */
     coSignAction(request_json: string, guardian: WalletKey): string;
@@ -27,15 +27,13 @@ export class WalletKey {
     static fromSeed(scheme_name: string, seed_hex: string): WalletKey;
     /**
      * Funded account `index` of the devnet with network id `network` and signature
-     * schemes in the order reported by the node. Its initial policy depends on
-     * `block_interval_secs`, `min_transfer_delay_secs` and `max_transfer_delay_secs`.
+     * schemes in the order reported by the node.
      *
      * # Errors
      *
-     * An empty scheme list, unknown schemes, scheme tags that do not strictly
-     * increase, inverted delay bounds or a maximum delay of more than 365 days.
+     * Reject an empty, unordered or unknown scheme list.
      */
-    static funded(network: bigint, index: number, scheme_names: string[], block_interval_secs: bigint, min_transfer_delay_secs: bigint, max_transfer_delay_secs: bigint): WalletKey;
+    static funded(network: bigint, index: number, scheme_names: string[]): WalletKey;
     /**
      * The cost of the action `request_json` (an `ActionRequest`) asks for, in the state
      * `context_json` (a `PreviewContext`) describes: an `ActionPreview` as JSON. Amounts are
@@ -43,7 +41,7 @@ export class WalletKey {
      */
     previewAction(request_json: string, context_json: string): string;
     /**
-     * Owner-signed setup for a fresh guarded account, in the changeDefinition wire format.
+     * Owner-signed setup for a fresh guarded account, in the changeConfig wire format.
      */
     setupChange(): string;
     /**
@@ -80,7 +78,7 @@ export function blockGasLimit(): bigint;
 /**
  * The transaction `raw_hex` encodes, as a `TransactionView` in JSON.
  */
-export function decodeTransaction(raw_hex: string): string;
+export function decodeTransaction(raw_hex: string, network: bigint): string;
 
 /**
  * How many bytes a seed of the scheme named `scheme_name` has: what the browser draws for a
@@ -94,12 +92,12 @@ export interface InitOutput {
     readonly memory: WebAssembly.Memory;
     readonly __wbg_walletkey_free: (a: number, b: number) => void;
     readonly blockGasLimit: () => bigint;
-    readonly decodeTransaction: (a: number, b: number) => [number, number, number, number];
+    readonly decodeTransaction: (a: number, b: number, c: bigint) => [number, number, number, number];
     readonly seedLength: (a: number, b: number) => [number, number, number];
     readonly walletkey_address: (a: number) => [number, number];
     readonly walletkey_coSignAction: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly walletkey_fromSeed: (a: number, b: number, c: number, d: number) => [number, number, number];
-    readonly walletkey_funded: (a: bigint, b: number, c: number, d: number, e: bigint, f: bigint, g: bigint) => [number, number, number];
+    readonly walletkey_funded: (a: bigint, b: number, c: number, d: number) => [number, number, number];
     readonly walletkey_guardian: (a: number) => [number, number];
     readonly walletkey_previewAction: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly walletkey_publicKey: (a: number) => [number, number];

@@ -229,22 +229,20 @@ function Account({ net, address, signer }: { net: NetworkInfo; address: Hex; sig
   const faucet = async () => {
     setFaucetMsg("signing…");
     try {
-      // An account pays one transaction per block: pay from the first of the last few funded
-      // accounts with nothing in the pool, so that visitors in the same block do not collide.
-      // Those of odd index may have a guardian and a delay, and the watchtowers are left to alerts.
+      // Even indices have no guardian. Reserve the demo watcher accounts.
       const last = Number(process.env.NEXT_PUBLIC_FAUCET_INDEX ?? (net.funded_accounts - 1));
-      const { watchtowers } = net.delay_params;
+      const watchtowers = [248, 250, 252];
       const even = Array.from({ length: FAUCET_PAYERS + watchtowers.length }, (_, i) => last - (last % 2) - 2 * i).filter((i) => i >= 0);
       const all = await Promise.all(even.map(async (index) => ({ index, address: await signer.call<Hex>({ op: "faucetAddress", net, index }) })));
-      const payers = all.filter((p) => !watchtowers.includes(p.address)).slice(0, FAUCET_PAYERS);
+      const payers = all.filter((p) => !watchtowers.includes(p.index)).slice(0, FAUCET_PAYERS);
       const [t, payer] = await Promise.all([node.tip(), idleAccount(node, payers.map((p) => p.address))]);
       if (!payer) return setFaucetMsg("The faucet is busy until the next block: try again in about a minute.");
       const signed = await signer.call<{ hash: Hex; raw: Hex }>({
         op: "faucet", net, index: payers.find((p) => p.address === payer.address)!.index,
         request: { network: net.network_id, nonce: payer.nonce, price: String(BigInt(t.next_base_price) * 2n), priority: "1", transfers: [{ recipient: address, amount: FAUCET_AMOUNT }] },
       });
-      await node.submitTransaction(signed.raw);
-      setSent((l) => [{ hash: signed.hash, to: address, amount: FAUCET_AMOUNT, status: "pool" }, ...l]);
+      const result = await node.submitTransaction(signed.raw);
+      setSent((l) => [{ hash: signed.hash, to: address, amount: FAUCET_AMOUNT, status: result.status }, ...l]);
       setFaucetMsg(`${fmt(FAUCET_AMOUNT)} requested from the devnet faucet`);
     } catch (e) {
       if (e instanceof RpcError && e.codeName === "RATE_LIMITED") {
@@ -268,7 +266,6 @@ function Account({ net, address, signer }: { net: NetworkInfo; address: Hex; sig
         <div className="balance">{acc ? fmt(acc.balance) : "…"} <span className="unit">base units</span></div>
         <div className="note">
           nonce {acc?.nonce ?? "…"} · height {acc?.tip.height ?? "…"}
-          {acc?.pool_tx && <> · pending: <span className="mono">{short(acc.pool_tx)}</span></>}
         </div>
         <p><button className="secondary" onClick={faucet}>Get funds from the devnet faucet</button> <span className="note">{faucetMsg}</span></p>
       </section>
@@ -323,7 +320,7 @@ function StatusPill({ s }: { s: Sent }) {
   if (s.status === "included") return <span className="pill warn">included · depth {s.depth}/{SAFE_DEPTH}</span>;
   if (s.status === "pool") return <span className="pill warn">in the pool</span>;
   if (s.status === "waiting") return <span className="pill warn">waiting</span>;
-  return <span className="pill bad">unknown to the node (reorg or dropped)</span>;
+  return <span className="pill bad">not included on the current chain</span>;
 }
 
 function Send({ net, address, signer, acc, tip, onSent }: { net: NetworkInfo; address: Hex; signer: Signer; acc?: Account; tip?: Tip; onSent: (s: Sent) => void }) {

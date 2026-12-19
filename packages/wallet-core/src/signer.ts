@@ -46,8 +46,10 @@ export interface TransactionView {
   nonce: number;
   price: string;
   priority: string;
-  signerSet: "owner" | "both" | "guardian";
-  action: "transfers" | "change_definition" | "alert";
+  senderSigners: { keyHash: string }[];
+  guardianSigners: { keyHash: string }[];
+  tripletIndex: number | null;
+  action: "transfer" | "change_config" | "alert";
   transfers: { recipient: string; amount: string }[];
   signaturesVerify: boolean;
   /** 32 bytes as `0x` hex, or null for none. */
@@ -59,16 +61,20 @@ export interface TransactionView {
  * schemes take the indices in turn: with k of them, `index` has scheme index mod k (the signer's `funded`).
  */
 export function fundedKey(net: NetworkInfo, index: number): WalletKey {
-  const d = net.delay_params;
-  return WalletKey.funded(
-    BigInt(net.network_id), index, schemeNames(net),
-    BigInt(net.block_interval_secs), BigInt(d.min_transfer_delay_seconds), BigInt(d.max_transfer_delay_seconds),
-  );
+  return WalletKey.funded(BigInt(net.network_id), index, schemeNames(net));
 }
 
 // The accounts signed for here have no guardian: the owner signs alone.
-const action = ({ transfers, ...request }: TransferRequest) =>
-  JSON.stringify({ ...request, signerSet: "owner", action: { kind: "transfers", transfers } });
+function action({ transfers, ...request }: TransferRequest) {
+  const sums = new Map<string, bigint>();
+  for (const { recipient, amount } of transfers) {
+    if (!/^[0-9]+$/.test(amount) || !BigInt(amount)) throw new Error("Expected a positive amount");
+    const address = recipient.toLowerCase();
+    sums.set(address, (sums.get(address) ?? 0n) + BigInt(amount));
+  }
+  const lines = [...sums.keys()].sort().map(recipient => ({ recipient, amount: String(sums.get(recipient)) }));
+  return JSON.stringify({ ...request, signingMode: "owner", action: { kind: "transfers", tripletIndex: 0, transfers: lines } });
+}
 
 export function signTransfer(key: WalletKey, request: TransferRequest): SignedTransfer {
   return JSON.parse(key.signAction(action(request)));
@@ -80,6 +86,6 @@ export function preview(key: WalletKey, request: TransferRequest, newRecipients:
 }
 
 /** The transaction `raw` encodes; throws on anything but a canonical encoding. */
-export function decode(raw: string): TransactionView {
-  return JSON.parse(decodeTransaction(raw));
+export function decode(raw: string, network: number): TransactionView {
+  return JSON.parse(decodeTransaction(raw, BigInt(network)));
 }

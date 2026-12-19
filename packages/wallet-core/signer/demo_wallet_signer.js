@@ -43,7 +43,7 @@ export class WalletKey {
     }
     /**
      * The action `request_json` asks for, signed by this key as the owner of its own account
-     * and by `guardian`'s as its guardian: what the signer set `both` carries. A request of
+     * and by `guardian`'s as its guardian: what the signing mode `both` carries. A request of
      * another set is signed as [`Self::sign_action`] signs it, without `guardian`.
      * @param {string} request_json
      * @param {WalletKey} guardian
@@ -98,30 +98,22 @@ export class WalletKey {
     }
     /**
      * Funded account `index` of the devnet with network id `network` and signature
-     * schemes in the order reported by the node. Its initial policy depends on
-     * `block_interval_secs`, `min_transfer_delay_secs` and `max_transfer_delay_secs`.
+     * schemes in the order reported by the node.
      *
      * # Errors
      *
-     * An empty scheme list, unknown schemes, scheme tags that do not strictly
-     * increase, inverted delay bounds or a maximum delay of more than 365 days.
+     * Reject an empty, unordered or unknown scheme list.
      * @param {bigint} network
      * @param {number} index
      * @param {string[]} scheme_names
-     * @param {bigint} block_interval_secs
-     * @param {bigint} min_transfer_delay_secs
-     * @param {bigint} max_transfer_delay_secs
      * @returns {WalletKey}
      */
-    static funded(network, index, scheme_names, block_interval_secs, min_transfer_delay_secs, max_transfer_delay_secs) {
+    static funded(network, index, scheme_names) {
         const val2 = BigInt.asIntN(64, network);
         const val3 = +index;
-        const val4 = BigInt.asIntN(64, block_interval_secs);
-        const val5 = BigInt.asIntN(64, min_transfer_delay_secs);
-        const val6 = BigInt.asIntN(64, max_transfer_delay_secs);
         const ptr0 = passArrayJsValueToWasm0(scheme_names, wasm.__wbindgen_malloc);
         const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.walletkey_funded(val2, val3, ptr0, len0, val4, val5, val6);
+        const ret = wasm.walletkey_funded(val2, val3, ptr0, len0);
         if (ret[2]) {
             throw takeFromExternrefTable0(ret[1]);
         }
@@ -210,7 +202,7 @@ export class WalletKey {
         }
     }
     /**
-     * Owner-signed setup for a fresh guarded account, in the changeDefinition wire format.
+     * Owner-signed setup for a fresh guarded account, in the changeConfig wire format.
      * @returns {string}
      */
     setupChange() {
@@ -275,26 +267,28 @@ export function blockGasLimit() {
 /**
  * The transaction `raw_hex` encodes, as a `TransactionView` in JSON.
  * @param {string} raw_hex
+ * @param {bigint} network
  * @returns {string}
  */
-export function decodeTransaction(raw_hex) {
-    let deferred3_0;
-    let deferred3_1;
+export function decodeTransaction(raw_hex, network) {
+    let deferred4_0;
+    let deferred4_1;
     try {
+        const val2 = BigInt.asIntN(64, network);
         const ptr0 = passStringToWasm0(raw_hex, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
         const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.decodeTransaction(ptr0, len0);
-        var ptr2 = ret[0];
-        var len2 = ret[1];
+        const ret = wasm.decodeTransaction(ptr0, len0, val2);
+        var ptr3 = ret[0];
+        var len3 = ret[1];
         if (ret[3]) {
-            ptr2 = 0; len2 = 0;
+            ptr3 = 0; len3 = 0;
             throw takeFromExternrefTable0(ret[2]);
         }
-        deferred3_0 = ptr2;
-        deferred3_1 = len2;
-        return getStringFromWasm0(ptr2, len2);
+        deferred4_0 = ptr3;
+        deferred4_1 = len3;
+        return getStringFromWasm0(ptr3, len3);
     } finally {
-        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+        wasm.__wbindgen_free(deferred4_0, deferred4_1, 1);
     }
 }
 

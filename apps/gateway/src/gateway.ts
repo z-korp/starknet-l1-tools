@@ -27,6 +27,7 @@ export const METHODS = new Set([
 ]);
 
 export interface Config {
+  network: number;
   nodeUrl: string;
   indexerUrl: string;
   /** Largest request body: one ~8 KB transaction is ~16 KB of hex. */
@@ -48,9 +49,9 @@ export interface Config {
 }
 
 /** The transaction `hex` encodes, read by the node's own decoder, or null if it is not a canonical one. */
-export function readTransaction(hex: string): TransactionView | null {
+export function readTransaction(hex: string, network: number): TransactionView | null {
   try {
-    return decode(hex);
+    return decode(hex, network);
   } catch {
     return null;
   }
@@ -64,7 +65,7 @@ export function readTransaction(hex: string): TransactionView | null {
  * priority, and amount + worst-case gas × price under the cap.
  */
 export function faucetRefusal(t: TransactionView, nextBasePrice: bigint, cfg: Config["faucet"]): string | null {
-  if (t.action !== "transfers" || t.transfers.length !== 1 || t.signerSet !== "owner") return "one transfer, signed by the account alone";
+  if (t.action !== "transfer" || t.transfers.length !== 1 || t.senderSigners.length !== 1 || t.guardianSigners.length || t.tripletIndex !== 0) return "one transfer, signed by the account alone";
   if (t.metadata !== null) return "no metadata";
   const amount = BigInt(t.transfers[0].amount);
   const price = BigInt(t.price);
@@ -225,7 +226,7 @@ export function createHandler(
       if (submitted.length && !submits.take(client, submitted.length)) return rpcError(429, -32005, "too many submissions, slow down");
       for (const c of submitted) {
         const tx = (c as { params?: { transaction?: unknown } }).params?.transaction;
-        const sum = typeof tx === "string" ? readTransaction(tx) : null;
+        const sum = typeof tx === "string" ? readTransaction(tx, cfg.network) : null;
         // Refuse what cannot be read rather than forward it unchecked: the faucet rules must not
         // depend on the node rejecting every malformed variant.
         if (!sum) return rpcError(400, -32602, "transaction must be a canonical 0x-hex transaction");

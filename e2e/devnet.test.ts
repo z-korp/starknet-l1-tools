@@ -96,7 +96,6 @@ test("faucet, transfer, and both in the explorer", async () => {
 test("the gateway refuses an alert signed with a watchtower's public key", async () => {
   const net = await client.network();
   const tower = fundedKey(net, 248);
-  assert.ok(net.delay_params.watchtowers.includes(tower.address as Hex));
-  const { raw } = JSON.parse(tower.signAction(JSON.stringify({ network: net.network_id, nonce: 0, price: "2", priority: "1", signerSet: "owner", action: { kind: "alert", level: 1 } })));
+  const { raw } = JSON.parse(tower.signAction(JSON.stringify({ network: net.network_id, nonce: 0, price: "2", priority: "1", signingMode: "owner", action: { kind: "alert", level: 3 } })));
   await assert.rejects(client.submitTransaction(raw), /faucet: one transfer/);
 });

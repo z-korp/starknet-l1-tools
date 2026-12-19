@@ -67,28 +67,15 @@ export function transaction(db: DatabaseSync, hash: string) {
   return { ...rows[0], transfers, alerts: alertsHolding(db, rows[0]), inclusions: rows.map((r) => ({ block_hash: r.block_hash, height: r.height, canonical: r.canonical })) };
 }
 
-/**
- * Candidate alerts only. The index knows the latest watcher links, not the policy at each
- * decision. Once settled, exclude raises after the last block that extended the wait.
- */
+/** Current watcher links and historical raises are context, not proof of causation. */
 function alertsHolding(db: DatabaseSync, t: Record<string, any>) {
   if (t.effect !== "delayed" || !t.canonical) return [];
-  const moved = db.prepare(
-    `SELECT MAX(b.height) AS height FROM releases r JOIN blocks b ON b.hash = r.block_hash
-     WHERE r.tx_hash = ? AND r.outcome = 'rescheduled' AND b.canonical = 1`,
-  ).get(t.hash)!.height as number | null;
-  const waiting = t.delayed === "waiting";
-  const lastDecision = waiting ? Number.MAX_SAFE_INTEGER : (moved ?? t.height);
-  const lastEnd = waiting || moved !== null ? Number.MAX_SAFE_INTEGER : t.release_time;
-  return db
-    .prepare(
-      `SELECT a.hash, a.sender AS watchtower, a.alert_level AS level, a.alert_expires_at AS expires_at
-       FROM watched w JOIN txs a ON a.sender = w.watchtower JOIN blocks b ON b.hash = a.block_hash
-       WHERE w.account = ?1 AND b.canonical = 1 AND a.alert_expires_at BETWEEN ?2 AND ?5 AND b.height <= ?3
-         AND (a.alert_expires_at > ?2 OR a.height <= ?4)
-       ORDER BY a.height DESC LIMIT 10`,
-    )
-    .all(t.sender, t.release_time, lastDecision, t.height, lastEnd);
+  return db.prepare(`SELECT a.hash, a.sender AS watchtower, a.alert_level AS level, a.alert_expires_at AS expires_at
+    FROM watched w JOIN txs a ON a.sender = w.watchtower JOIN blocks b ON b.hash = a.block_hash
+    WHERE w.account = ? AND b.canonical = 1 AND a.alert_level > 0
+      AND a.height <= COALESCE((SELECT MIN(rb.height) FROM releases r JOIN blocks rb ON rb.hash = r.block_hash
+        WHERE r.tx_hash = ? AND rb.canonical = 1), 9223372036854775807)
+    ORDER BY a.height DESC, a.position DESC LIMIT 10`).all(t.sender, t.hash);
 }
 
 /** The recipients of delayed transaction `hash` that its sender had not paid by its block; null until it is indexed. */

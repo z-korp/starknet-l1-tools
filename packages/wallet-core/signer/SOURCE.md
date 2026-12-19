@@ -1,7 +1,7 @@
 # Vendored signer
 
 `devtools/demo-wallet/signer` of https://github.com/starkware-libs/starknet-l1 (Apache-2.0), at commit
-`ab3dfac` ("perf(storage)!: index transaction positions alongside block hashes (#468)"), built with `wasm-pack 0.13.1 --target web --release`
+`817082fa6a9047e166ee800d04ed3f48a55dfe6a` (#533), built with `wasm-pack 0.13.1 --target web --release`
 on Rust 1.99.1 (the toolchain upstream pins). Files are wasm-pack's output, unmodified.
 
 `SHA256SUMS` has the checksum of each file, and CI checks them.

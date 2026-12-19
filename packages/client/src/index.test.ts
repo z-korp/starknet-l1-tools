@@ -24,15 +24,15 @@ function fakeNode(handler: (req: any) => any) {
 }
 
 test("batch splits at MAX_BATCH and matches answers by id", async () => {
-  const { client, bodies } = fakeNode((r) => ({ jsonrpc: "2.0", id: r.id, result: r.params.block_id }));
+  const { client, bodies } = fakeNode((r) => ({ jsonrpc: "2.0", id: r.id, result: { height: r.params.block_id, timestamp: "0", gas_used: "0", tx_entries: [] } }));
   const calls = Array.from({ length: MAX_BATCH + 3 }, (_, i) => ({ method: "spq_getBlock" as const, params: { block_id: i } }));
   const out = await client.batch(calls);
   assert.equal(bodies.length, 2);
-  assert.deepEqual(out, calls.map((_, i) => i));
+  assert.deepEqual(out.map((x: any) => x.height), calls.map((_, i) => i));
 });
 
 test("a node error becomes an RpcError with its name and data", async () => {
-  const { client } = fakeNode((r) => ({ jsonrpc: "2.0", id: r.id, error: { code: 20, message: "TIP_MOVED", data: { tip: "x" } } }));
+  const { client } = fakeNode((r) => ({ jsonrpc: "2.0", id: r.id, error: { code: 28, message: "TIP_MOVED", data: { tip: "x" } } }));
   await assert.rejects(client.account(("0x" + "00".repeat(32)) as `0x${string}`), (e: unknown) => {
     assert.ok(e instanceof RpcError);
     assert.equal(e.codeName, "TIP_MOVED");
@@ -58,28 +58,38 @@ test("an HTTP 429 from the gateway is RATE_LIMITED, with its Retry-After, not IN
   await assert.rejects(bare.tip(), (e: unknown) => e instanceof RpcError && e.codeName === "RATE_LIMITED");
 });
 
-test("idleAccount skips accounts that already have a transaction in the pool", async () => {
-  // Two faucet requests in one block: the first payer is busy, so the second pays from the next.
-  const busy = ("0x" + "aa".repeat(32)) as Hex, idle = ("0x" + "bb".repeat(32)) as Hex;
-  const { client, bodies } = fakeNode((r) => ({
-    jsonrpc: "2.0", id: r.id,
-    result: { address: r.params.address, exists: true, balance: "1", nonce: r.params.address === busy ? 7 : 3, pool_tx: r.params.address === busy ? "0x" + "11".repeat(32) : null, tip: { hash: "0x", height: 1 } },
-  }));
-  assert.deepEqual(await idleAccount(client, [busy, idle]), { address: idle, nonce: 3 });
-  assert.equal(bodies.length, 1, "one batch");
-  assert.equal(await idleAccount(client, [busy]), undefined);
+test("a faucet candidate uses the canonical nonce, without pool visibility", async () => {
+  const address = "0xaa" as Hex;
+  const { client } = fakeNode(r => ({ id: r.id, result: { nonce: "3", tip: { height: "1" }, config: {} } }));
+  assert.deepEqual(await idleAccount(client, [address]), { address, nonce: 3 });
+  assert.equal(await idleAccount(client, []), undefined);
+});
+
+test("inclusion and releases use the same tip and decimal counters", async () => {
+  const { client } = fakeNode(r => ({ id: r.id, result: { tip: { height: "12" },
+    inclusion: r.params.hash === "0xaa" ? { hash: "0xbb", height: "10", depth: "3", position: 0 } : null,
+    delayed: { release_time: "42", outcome: "accepted", reason: null, release_block: { hash: "0xcc" } } } }));
+  assert.equal((await client.transactionStatus("0xdd")).status, "unknown");
+  const s = await client.transactionStatus("0xaa");
+  assert.ok(s.status === "included");
+  assert.deepEqual([s.depth, s.delayed?.state, s.delayed?.block_hash], [3, "released", "0xcc"]);
+});
+
+test("unsafe counters fail instead of rounding", async () => {
+  const { client } = fakeNode(r => ({ id: r.id, result: { height: "18446744073709551615", timestamp: "0" } }));
+  await assert.rejects(client.tip(), RangeError);
 });
 
 test("txGas follows the node's schedule", () => {
-  // One transfer to an existing record: 50000 + 2*500 + (84+1+48)*16.
+  // One transfer to an existing record: 50000 + 2*500 + (75+2+48)*16.
   const transfer = { action: "transfers" as const, transfers: 1, signatures: 1, delayed: false };
-  assert.equal(txGas(transfer), 53_128);
-  assert.equal(txGas(transfer, 1), 73_128);
+  assert.equal(txGas(transfer), 53_000);
+  assert.equal(txGas(transfer, 1), 73_000);
   // Co-signed by the guardian and queued: a second signature and the queue's row.
-  assert.equal(txGas({ ...transfer, signatures: 2, delayed: true }), 123_128);
-  assert.equal(txGas({ ...transfer, action: "alert", transfers: 0 }), 50_000 + 500 + 85 * 16);
+  assert.equal(txGas({ ...transfer, signatures: 2, delayed: true }), 123_000);
+  assert.equal(txGas({ ...transfer, action: "alert", transfers: 0 }), 50_000 + 500 + 76 * 16);
   // 32 bytes of metadata are charged as body bytes.
-  assert.equal(txGas({ ...transfer, metadata: true }), 53_128 + 32 * 16);
+  assert.equal(txGas({ ...transfer, metadata: true }), 53_000 + 32 * 16);
 });
 
 test("feeSplit caps the priority at price minus base", () => {
