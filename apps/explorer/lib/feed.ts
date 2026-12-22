@@ -32,9 +32,12 @@ export function accountFeed(address: string, origin: string, transfers: any[], n
   const entries = transfers
     .flatMap((t) => t.events.flatMap((e: any) => {
       const title = describe(e, t);
-      return title === null ? [] : [{ id: `urn:spq-l1:${t.hash}:${e.kind}:${e.block_hash}`, title, t, e }];
+      if (title === null) return [];
+      // The "included" entry names the deadline: it is updated when the deadline is read, at that block.
+      const read = e.kind === "included" ? t.events.find((d: any) => d.kind === "deadline")?.timestamp ?? 0 : 0;
+      return [{ id: `urn:spq-l1:${t.hash}:${e.kind}:${e.block_hash}`, title, t, e, updated: Math.max(e.timestamp, read) }];
     }))
-    .sort((a, b) => b.e.timestamp - a.e.timestamp || b.e.height - a.e.height)
+    .sort((a, b) => b.updated - a.updated || b.e.height - a.e.height)
     .slice(0, MAX_ENTRIES);
   const self = `${origin}/account/${address}/feed`;
   return `<?xml version="1.0" encoding="utf-8"?>
@@ -45,14 +48,32 @@ export function accountFeed(address: string, origin: string, transfers: any[], n
   <link rel="self" type="application/atom+xml" href="${xml(self)}"/>
   <link rel="alternate" type="text/html" href="${xml(`${origin}/account/${address}`)}"/>
   <author><name>zKorp Starknet L1 Explorer</name></author>
-  <updated>${iso(entries[0]?.e.timestamp ?? now)}</updated>
-${entries.map(({ id, title, t, e }) => `  <entry>
+  <updated>${iso(entries[0]?.updated ?? now)}</updated>
+${entries.map(({ id, title, t, e, updated }) => `  <entry>
     <id>${xml(id)}</id>
     <title>${xml(title)}</title>
     <link rel="alternate" type="text/html" href="${xml(`${origin}/tx/${t.hash}`)}"/>
-    <updated>${iso(e.timestamp)}</updated>
+    <updated>${iso(updated)}</updated>
     <content type="text">${xml(`${title}. Transaction ${t.hash}, block ${e.height}.`)}</content>
   </entry>
 `).join("")}</feed>
 `;
+}
+
+/**
+ * The feed of `address` read through `read` (the indexer's API). An indexer that cannot answer gives 503, never an
+ * empty feed: that would say nothing waits when nothing is known.
+ */
+export async function feedResponse(address: string, origin: string, read: (path: string) => Promise<{ transfers: any[] } | null>): Promise<Response> {
+  // The latest 20 transfers, each with its few events: the feed keeps the newest MAX_ENTRIES of those.
+  const page = await read(`delayed?sender=${address}&limit=20`).catch(() => null);
+  if (!page) {
+    return new Response("The indexer is unreachable: try again shortly.\n", {
+      status: 503,
+      headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store", "retry-after": "30" },
+    });
+  }
+  return new Response(accountFeed(address, origin, page.transfers), {
+    headers: { "content-type": "application/atom+xml; charset=utf-8", "cache-control": "public, max-age=60" },
+  });
 }

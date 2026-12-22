@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { accountFeed, MAX_ENTRIES } from "./feed.ts";
+import { accountFeed, feedResponse, MAX_ENTRIES } from "./feed.ts";
 
 const h = (n: number) => "0x" + n.toString(16).padStart(64, "0");
 const ALICE = h(0xa);
@@ -68,4 +68,26 @@ test("an account without delayed transfers has a valid, empty feed; a long histo
   assert.deepEqual([ids(empty), /<updated>2023-11-14T22:13:20.000Z<\/updated>/.test(empty)], [[], true]);
   const many = Array.from({ length: 40 }, (_, i) => transfer(i + 1, [event("included", i), event("settled", i + 100, { outcome: "released" })]));
   assert.equal(ids(accountFeed(ALICE, "https://x.test", many, 0)).length, MAX_ENTRIES);
+});
+
+test("a deadline read after the inclusion keeps the entry's id and moves its updated, and the feed's", () => {
+  const unread = transfer(4, [event("included", 5)]);
+  const read = transfer(4, [event("included", 5), event("deadline", 8, { release_time: 1_700_000_600 })]);
+  const [a, b] = [accountFeed(ALICE, "https://x.test", [unread], 0), accountFeed(ALICE, "https://x.test", [read], 0)];
+  assert.deepEqual(ids(a), ids(b));
+  assert.match(a, /deadline not read yet/);
+  const updated = (feed: string) => [...feed.matchAll(/<updated>([^<]*)<\/updated>/g)].map((m) => m[1]);
+  assert.deepEqual(updated(a), ["2023-11-14T22:13:25.000Z", "2023-11-14T22:13:25.000Z"]);
+  assert.deepEqual(updated(b), ["2023-11-14T22:13:28.000Z", "2023-11-14T22:13:28.000Z"]);
+});
+
+test("an indexer that cannot answer gives 503, not cached; an account without transfers an empty feed", async () => {
+  for (const read of [async () => { throw new Error("fetch failed"); }, async () => null]) {
+    const r = await feedResponse(ALICE, "https://x.test", read);
+    assert.deepEqual([r.status, r.headers.get("cache-control"), r.headers.get("retry-after")], [503, "no-store", "30"]);
+  }
+  let asked = "";
+  const r = await feedResponse(ALICE, "https://x.test", async (path) => ((asked = path), { transfers: [] }));
+  assert.deepEqual([r.status, r.headers.get("cache-control"), r.headers.get("content-type"), asked], [200, "public, max-age=60", "application/atom+xml; charset=utf-8", `delayed?sender=${ALICE}&limit=20`]);
+  assert.deepEqual(ids(await r.text()), []);
 });
