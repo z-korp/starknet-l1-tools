@@ -64,7 +64,8 @@ export function transaction(db: DatabaseSync, hash: string) {
   const transfers = db
     .prepare("SELECT idx, recipient, amount FROM transfers WHERE tx_hash = ? AND block_hash = ? ORDER BY idx")
     .all(hash, rows[0].block_hash as string);
-  return { ...rows[0], transfers, alerts: alertsHolding(db, rows[0]), inclusions: rows.map((r) => ({ block_hash: r.block_hash, height: r.height, canonical: r.canonical })) };
+  const history = rows[0].effect === "delayed" && rows[0].canonical ? delayedHistory(db, hash) : null;
+  return { ...rows[0], transfers, alerts: alertsHolding(db, rows[0]), first_due: history?.first_due ?? null, due: history?.due ?? null, reason: history?.reason ?? null, events: history?.events ?? [], inclusions: rows.map((r) => ({ block_hash: r.block_hash, height: r.height, canonical: r.canonical })) };
 }
 
 /** Current watcher links and historical raises are context, not proof of causation. */
@@ -164,4 +165,75 @@ export function search(db: DatabaseSync, q: string): { kind: "block" | "tx" | "a
   if (db.prepare("SELECT 1 FROM txs WHERE hash = ?").get(q)) return { kind: "tx", id: q };
   // Anything else 32 bytes long may be an address the index has not seen move yet.
   return { kind: "account", id: q };
+}
+
+/** The node's answers about delayed transaction `t` at canonical tips, for its canonical inclusion. */
+const SCHEDULES = `FROM schedules s JOIN blocks sb ON sb.hash = s.tip_hash
+  WHERE s.tx_hash = t.hash AND s.block_hash = t.block_hash AND sb.canonical = 1`;
+
+/** A delayed transfer's row: what it moves, where it stands, and the first and last deadlines the node gave. */
+const DELAYED_ROW = `SELECT t.hash, t.block_hash, t.height, t.position, b.timestamp, t.sender, t.total_amount AS amount,
+    (SELECT x.recipient FROM transfers x WHERE x.tx_hash = t.hash AND x.block_hash = t.block_hash AND x.idx = 0) AS recipient,
+    (SELECT COUNT(*) FROM transfers x WHERE x.tx_hash = t.hash AND x.block_hash = t.block_hash) AS transfer_count,
+    ${DELAYED},
+    (SELECT s.release_time ${SCHEDULES} ORDER BY s.tip_height LIMIT 1) AS first_due,
+    (SELECT s.release_time ${SCHEDULES} ORDER BY s.tip_height DESC LIMIT 1) AS due,
+    (SELECT s.reason ${SCHEDULES} AND s.reason IS NOT NULL ORDER BY s.tip_height DESC LIMIT 1) AS reason,
+    (SELECT rb.height FROM releases r JOIN blocks rb ON rb.hash = r.block_hash
+     WHERE r.tx_hash = t.hash AND rb.canonical = 1 AND r.outcome <> 'rescheduled') AS settled_height
+  FROM txs t JOIN blocks b ON b.hash = t.block_hash
+  WHERE t.effect = 'delayed' AND b.canonical = 1`;
+
+export const DELAYED_STATES = ["waiting", "released", "dropped"] as const;
+
+/**
+ * The delayed transfers of the whole canonical chain, one page. Waiting ones come by nearest deadline (those the
+ * node has not given one for last), cursor `due:hash`; the others, or all of them, newest first, cursor `height:position`.
+ * `next` is the cursor of the following page, null on the last one.
+ */
+export function delayedTransfers(db: DatabaseSync, state: (typeof DELAYED_STATES)[number] | undefined, limit: number, after?: string) {
+  // shortcut: a state is derived per row, so a filter reads every delayed transfer; store it on sync if that grows past ~1e5.
+  const waiting = state === "waiting";
+  const [k1, k2] = after?.split(":") ?? [];
+  const sql = `WITH d AS (${DELAYED_ROW}) SELECT * FROM d WHERE (?1 IS NULL OR delayed = ?1) AND ${
+    waiting
+      ? "(?2 IS NULL OR (COALESCE(due, 9007199254740991), hash) > (?2, ?3)) ORDER BY COALESCE(due, 9007199254740991), hash"
+      : "(?2 IS NULL OR (height, position) < (?2, ?3)) ORDER BY height DESC, position DESC"
+  } LIMIT ?4`;
+  const rows = db.prepare(sql).all(state ?? null, k1 === undefined ? null : Number(k1), waiting ? (k2 ?? null) : Number(k2 ?? 0), limit) as Record<string, any>[];
+  const last = rows.at(-1);
+  const next = rows.length < limit || !last ? null : waiting ? `${last.due ?? 9007199254740991}:${last.hash}` : `${last.height}:${last.position}`;
+  return { transfers: rows.map((r): Record<string, any> => ({ ...r, pushed: r.first_due !== null && r.due > r.first_due })), next };
+}
+
+/**
+ * What the index saw of delayed transaction `hash` on the canonical chain, in order: its inclusion, each deadline the
+ * node gave (a later one is a reschedule), the config change that cancels it, and the block that settled it. Null for
+ * a transaction that is not a canonical delayed transfer.
+ */
+export function delayedHistory(db: DatabaseSync, hash: string): Record<string, any> | null {
+  const t = db.prepare(`${DELAYED_ROW} AND t.hash = ?`).get(hash) as Record<string, any> | undefined;
+  if (!t) return null;
+  const events: { kind: string; height: number; block_hash: string; timestamp: number; release_time?: number; tx?: string; outcome?: string; reason?: string | null }[] = [
+    { kind: "included", height: t.height, block_hash: t.block_hash, timestamp: t.timestamp },
+  ];
+  // Only the answers where the deadline changed: the first one seen, then each move.
+  let last: number | null = null;
+  for (const s of db.prepare(`SELECT s.release_time, s.tip_height AS height, s.tip_hash AS block_hash, sb.timestamp
+      FROM schedules s JOIN blocks sb ON sb.hash = s.tip_hash
+      WHERE s.tx_hash = ? AND s.block_hash = ? AND sb.canonical = 1 ORDER BY s.tip_height`).all(hash, t.block_hash) as any[]) {
+    if (s.release_time === last) continue;
+    events.push({ kind: last === null ? "deadline" : s.release_time > last ? "pushed" : "moved", ...s });
+    last = s.release_time;
+  }
+  const change = db.prepare(`SELECT c.hash, c.height, c.block_hash, cb.timestamp FROM txs c JOIN blocks cb ON cb.hash = c.block_hash
+      WHERE c.sender = ? AND c.action = 'change_definition' AND (c.height, c.position) > (?, ?) AND cb.canonical = 1
+      ORDER BY c.height, c.position LIMIT 1`).get(t.sender, t.height, t.position) as any;
+  const settled = db.prepare(`SELECT r.outcome, rb.height, rb.hash AS block_hash, rb.timestamp FROM releases r JOIN blocks rb ON rb.hash = r.block_hash
+      WHERE r.tx_hash = ? AND rb.canonical = 1 AND r.outcome <> 'rescheduled'`).get(hash) as any;
+  // A change after the transfer was settled cancels nothing.
+  if (change && (!settled || change.height <= settled.height)) events.push({ kind: "canceling_change", tx: change.hash, height: change.height, block_hash: change.block_hash, timestamp: change.timestamp });
+  if (settled) events.push({ kind: "settled", outcome: settled.outcome, reason: t.reason, height: settled.height, block_hash: settled.block_hash, timestamp: settled.timestamp });
+  events.sort((a, b) => a.height - b.height); // stable: at one height, the order above
+  return { ...t, pushed: t.first_due !== null && t.due > t.first_due, events };
 }

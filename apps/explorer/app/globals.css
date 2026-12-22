@@ -43,6 +43,9 @@ main { max-width: 1120px; margin: 0 auto; padding: 16px; }
 header.top { background: var(--panel); border-bottom: 1px solid var(--line); }
 header.top .bar { max-width: 1120px; margin: 0 auto; padding: 12px 16px; display: flex; gap: 16px; align-items: center; flex-wrap: wrap; }
 header.top .brand { font-weight: 700; font-size: 16px; color: var(--fg); }
+header.top nav { display: flex; gap: 12px; font-size: 14px; }
+.tabs { display: flex; gap: 12px; margin: 8px 0 12px; }
+.tabs .on { font-weight: 700; color: var(--fg); }
 header.top form { flex: 1; min-width: 240px; display: flex; gap: 8px; }
 input[type="search"] { flex: 1; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--fg); font: inherit; }
 button { padding: 8px 14px; border: 0; border-radius: 6px; background: var(--accent); color: #fff; font: inherit; cursor: pointer; }

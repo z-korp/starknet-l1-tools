@@ -1,5 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
-import { DELAYS, RpcError, type Block, type Call, type Hex, type SpqClient, GAS, isTooLarge, txGas, feeSplit } from "@zkorp/spq-client";
+import { DELAYS, RpcError, type Block, type Call, type Hex, type SpqClient, type TxStatus, GAS, isTooLarge, txGas, feeSplit } from "@zkorp/spq-client";
 import { tx } from "./db.ts";
 
 export type Node = Pick<SpqClient, "tip" | "batch">;
@@ -92,6 +92,7 @@ export async function syncOnce(db: DatabaseSync, node: Node, startHeight = 0): P
   });
 
   await refreshAccounts(db, node, touched(db, [...dropped, ...fetched.map((b) => b.hash)]));
+  await readSchedules(db, node);
   const newHead = fetched[0] ?? { hash: tip.hash, height: tip.height };
   return { added: fetched.length, dropped: dropped.length, tip: { hash: newHead.hash, height: newHead.height } };
 }
@@ -258,6 +259,46 @@ async function refreshAccounts(db: DatabaseSync, node: Node, addresses: Hex[]) {
       upsert.run(acc.address, acc.exists ? 1 : 0, acc.balance, acc.nonce, null, acc.tip.height, acc.tip.hash);
       forget.run(acc.address);
       for (const w of [...acc.config.in_force.watchers, ...(acc.config.pending_change?.proposed_config.watchers ?? [])]) watch.run(acc.address, w);
+    }
+  });
+}
+
+/**
+ * Asks the node where the delayed transfers stand that the index lacks a fresh answer for: those it never asked
+ * about (newest first: a new one's first deadline is read close to its inclusion), then those due by the head's time
+ * whose last answer predates the head. The block that reaches a due transfer releases, drops or reschedules it, and
+ * only the status tells a reschedule. At most BATCH per step; the next steps take the rest.
+ */
+async function readSchedules(db: DatabaseSync, node: Node) {
+  const head = db.prepare("SELECT height, timestamp FROM blocks WHERE canonical = 1 ORDER BY height DESC LIMIT 1").get() as
+    | { height: number; timestamp: number }
+    | undefined;
+  if (!head) return;
+  // The last answer for each transfer, at a tip not known to be orphaned (a tip ahead of the index counts).
+  const rows = db
+    .prepare(
+      `SELECT t.hash, s.tip_height FROM txs t JOIN blocks b ON b.hash = t.block_hash
+       LEFT JOIN schedules s ON s.tx_hash = t.hash AND s.block_hash = t.block_hash AND s.tip_hash = (
+         SELECT s2.tip_hash FROM schedules s2 LEFT JOIN blocks sb ON sb.hash = s2.tip_hash
+         WHERE s2.tx_hash = t.hash AND s2.block_hash = t.block_hash AND COALESCE(sb.canonical, 1) = 1
+         ORDER BY s2.tip_height DESC LIMIT 1)
+       WHERE t.effect = 'delayed' AND b.canonical = 1
+         AND (s.tx_hash IS NULL OR (s.state = 'waiting' AND s.release_time <= ?1 AND s.tip_height < ?2))
+       ORDER BY s.tx_hash IS NOT NULL, t.height DESC, t.position DESC LIMIT ?3`,
+    )
+    .all(head.timestamp, head.height, BATCH) as { hash: Hex }[];
+  if (!rows.length) return;
+  const answers = await node.batch(rows.map(({ hash }): Call => ({ method: "spq_getTransactionStatus", params: { hash } })));
+  const insert = db.prepare(
+    "INSERT OR IGNORE INTO schedules (tx_hash, block_hash, tip_hash, tip_height, state, reason, release_time) VALUES (?, ?, ?, ?, ?, ?, ?)",
+  );
+  tx(db, () => {
+    for (const [i, a] of answers.entries()) {
+      // shortcut: a transfer the node keeps failing on is asked again each step; skip it after a few tries if that shows up.
+      if (a instanceof RpcError || !a) continue;
+      const s = a as TxStatus;
+      if (s.status !== "included" || !s.delayed || !s.tip?.hash) continue; // a reorg moved it: asked again once indexed
+      insert.run(rows[i].hash, s.block_hash, s.tip.hash, s.tip.height, s.delayed.state, s.delayed.reason, s.delayed.release_time);
     }
   });
 }

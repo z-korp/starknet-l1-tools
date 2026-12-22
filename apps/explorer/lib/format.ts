@@ -27,3 +27,8 @@ export function duration(secs: number): string {
 export function utc(ts: number): string {
   return new Date(ts * 1000).toISOString().replace("T", " ").replace(".000Z", " UTC");
 }
+
+/** Time left until `ts`: "in 3 min", or "due" once it has passed. */
+export function left(ts: number, now = Math.floor(Date.now() / 1000)): string {
+  return ts <= now ? "due" : `in ${ago(now, ts).replace(" ago", "")}`;
+}

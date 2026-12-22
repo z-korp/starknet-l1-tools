@@ -120,7 +120,22 @@ CREATE TABLE IF NOT EXISTS reorgs (
 CREATE INDEX IF NOT EXISTS txs_sender_height ON txs(sender, height, position);
 CREATE INDEX IF NOT EXISTS txs_change ON txs(sender, height, position) WHERE action = 'change_definition';
 CREATE INDEX IF NOT EXISTS txs_alert ON txs(sender, alert_expires_at) WHERE alert_expires_at IS NOT NULL;
+CREATE INDEX IF NOT EXISTS txs_delayed ON txs(height, position) WHERE effect = 'delayed';
 CREATE INDEX IF NOT EXISTS transfers_recipient_height ON transfers(recipient, height);
+-- Where the node said a delayed transfer stood, each time the indexer asked, at which tip. Blocks no longer
+-- publish schedules, so this is the only stored source of deadlines: an alert pushing one back shows as a later
+-- row with a later release_time. A row counts only while its tip and its inclusion block are canonical.
+-- Added after the 817082f port: CREATE IF NOT EXISTS fills it in on an existing index.
+CREATE TABLE IF NOT EXISTS schedules (
+  tx_hash TEXT NOT NULL,
+  block_hash TEXT NOT NULL,
+  tip_hash TEXT NOT NULL,
+  tip_height INTEGER NOT NULL,
+  state TEXT NOT NULL,
+  reason TEXT,
+  release_time INTEGER NOT NULL,
+  PRIMARY KEY (tx_hash, tip_hash)
+) WITHOUT ROWID;
 -- Each new block reads its own rows back: without these, that costs the whole index.
 CREATE INDEX IF NOT EXISTS txs_block ON txs(block_hash);
 CREATE INDEX IF NOT EXISTS transfers_block ON transfers(block_hash);

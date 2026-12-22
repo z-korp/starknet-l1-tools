@@ -52,6 +52,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         <header className="top">
           <div className="bar">
             <Link href="/" className="brand">zKorp · Starknet L1 Explorer</Link>
+            <nav><Link href="/delayed">Delayed transfers</Link></nav>
             <form action="/search">
               <input type="search" name="q" placeholder="Block height or hash, transaction hash, address" aria-label="Search" />
               <button type="submit">Search</button>

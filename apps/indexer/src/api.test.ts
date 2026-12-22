@@ -32,3 +32,11 @@ test("identifiers are validated and only GET is served", () => {
   assert.equal(get("/metrics").status, 404);
   assert.equal((get("/api/status").body as { head: { height: number } }).head.height, 149); // table intact
 });
+
+test("the delayed transfers list takes a known state and a cursor of its order", () => {
+  assert.deepEqual(get("/api/delayed?state=waiting").body, { transfers: [], next: null });
+  assert.equal(get("/api/delayed?limit=1000").status, 200);
+  assert.equal(get(`/api/delayed?state=waiting&after=1700000000:${h(1)}`).status, 200);
+  assert.equal(get("/api/delayed?state=released&after=12:3").status, 200);
+  for (const bad of ["state=paid", "state=", "after=12:3&state=waiting", `after=1:${h(1)}`, "after=1;2"]) assert.equal(get(`/api/delayed?${bad}`).status, 400, bad);
+});

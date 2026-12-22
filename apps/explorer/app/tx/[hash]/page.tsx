@@ -28,6 +28,19 @@ function Execution({ t, s }: { t: any; s: any }) {
   );
 }
 
+/** One step of a delayed transfer as the indexer saw it on the canonical chain. */
+function Step({ e, t }: { e: any; t: any }) {
+  switch (e.kind) {
+    case "included": return <>included, the transfer queued</>;
+    case "deadline": return <>deadline {utc(e.release_time)} <span className="note">(first given by the node at this block)</span></>;
+    case "pushed": return <>deadline pushed back to {utc(e.release_time)} by a watchtower alert <span className="note">(seen at this block)</span></>;
+    case "moved": return <>deadline moved to {utc(e.release_time)} <span className="note">(seen at this block)</span></>;
+    case "canceling_change": return <>config change <TxLink hash={e.tx} /> by the sender cancels it</>;
+    case "settled": return <>{e.outcome === "released" ? "released: the recipients were paid" : `dropped${t.reason ? ` (${t.reason.replace("_", " ")})` : ""}: nothing was paid`}</>;
+    default: return <>{e.kind}</>;
+  }
+}
+
 export default async function TxPage({ params }: { params: Promise<{ hash: string }> }) {
   const hash = (await params).hash.toLowerCase();
   if (!isHash(hash)) notFound();
@@ -81,6 +94,20 @@ export default async function TxPage({ params }: { params: Promise<{ hash: strin
           </p>
         )}
       </section>
+      {t && t.events.length > 0 && (
+        <section className="card">
+          <h2>Delayed transfer history</h2>
+          <p className="note">What the indexer saw on the canonical chain. Deadlines are the node&apos;s answers when the indexer asked, so a move shows at the block where it was first seen.</p>
+          <table>
+            <thead><tr><th className="num">Block</th><th>Time</th><th>Event</th></tr></thead>
+            <tbody>
+              {t.events.map((e: any, i: number) => (
+                <tr key={i}><td className="num"><BlockLink hash={e.block_hash} height={e.height} /></td><td>{utc(e.timestamp)}</td><td><Step e={e} t={t} /></td></tr>
+              ))}
+            </tbody>
+          </table>
+        </section>
+      )}
       {t && t.transfers.length > 0 && (
         <section className="card">
           <h2>Transfers</h2>

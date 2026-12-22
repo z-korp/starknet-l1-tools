@@ -39,6 +39,13 @@ export function route(db: DatabaseSync, method: string, url: URL): { status: num
   else if (name === "new-recipients" && key && HASH.test(key)) body = q.newRecipients(db, key); // for apps/watchtower: not a public route of the gateway
   else if (name === "account" && key && HASH.test(key)) body = q.account(db, key, limit, before);
   else if (name === "reorgs" && !id) body = q.reorgs(db, limit);
+  else if (name === "delayed" && !id) {
+    const state = url.searchParams.get("state") ?? undefined;
+    const after = url.searchParams.get("after") ?? undefined;
+    if (state !== undefined && !(q.DELAYED_STATES as readonly string[]).includes(state)) return { status: 400, body: { error: "bad state" } };
+    if (after !== undefined && !(state === "waiting" ? /^\d{1,16}:0x[0-9a-f]{64}$/ : /^\d{1,12}:\d{1,6}$/).test(after)) return { status: 400, body: { error: "bad after" } };
+    body = q.delayedTransfers(db, state as (typeof q.DELAYED_STATES)[number] | undefined, limit, after);
+  }
   else if (name === "search" && !id) {
     const s = url.searchParams.get("q") ?? "";
     if (s.length > 80) return { status: 400, body: { error: "query too long" } };

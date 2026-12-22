@@ -60,4 +60,11 @@ test("the demonstration: an alert, a transfer pushed back, a cancellation, and a
     await new Promise(r => setTimeout(r, 1000));
   }
   assert.ok(!(await page(`${EXPLORER_URL}/tx/${normal}`)).includes("Watcher history"), "the normal transfer was held by nothing");
+
+  // The indexer's own record of both: the first deadline, the one the alert pushed back, the cancellation, the release.
+  const history = await page(`${EXPLORER_URL}/tx/${suspicious}`);
+  for (const text of ["Delayed transfer history", "first given by the node", "deadline pushed back to", "config change"]) assert.ok(history.includes(text), `transfer history: ${text}`);
+  assert.ok((await page(`${EXPLORER_URL}/tx/${normal}`)).includes("released: the recipients were paid"), "the normal transfer's release");
+  const list = await page(`${EXPLORER_URL}/delayed?state=all`);
+  for (const text of [`/tx/${suspicious}`, `/tx/${normal}`, "pushed back"]) assert.ok(list.includes(text), `delayed transfers page: ${text}`);
 });

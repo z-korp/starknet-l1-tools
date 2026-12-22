@@ -49,7 +49,8 @@ function chain(branch: string, parent: Block | null, txsPerBlock: TxBody[][]): B
 }
 
 /** A node whose current chain is whatever `blocks` holds. */
-function fakeNode(state: { blocks: Block[] }): Node {
+type Schedule = Partial<{ state: string; reason: string | null; release_time: number }>;
+function fakeNode(state: { blocks: Block[]; schedules?: Record<Hex, Schedule> }): Node {
   return {
     async tip() {
       const top = state.blocks.at(-1)!;
@@ -58,6 +59,16 @@ function fakeNode(state: { blocks: Block[] }): Node {
     async batch(calls: Call[]) {
       return calls.map((c) => {
         if (c.method === "spq_getBlock") return state.blocks[(c.params as { block_id: number }).block_id] ?? null;
+        if (c.method === "spq_getTransactionStatus") {
+          const { hash } = c.params as { hash: Hex };
+          const top = state.blocks.at(-1)!;
+          const tip = { hash: top.hash, height: top.height };
+          const block = state.blocks.find((b) => b.tx_hashes.includes(hash));
+          const body = block?.transactions?.find((t) => t.hash === hash);
+          if (!block || !body) return { tip, status: "unknown" };
+          const delayed = body.effect !== "delayed" ? null : { state: "waiting", reason: null, release_time: 1_700_000_180, block_hash: null, ...state.schedules?.[hash] };
+          return { tip, status: "included", block_hash: block.hash, height: block.height, position: 0, depth: 1, delayed };
+        }
         if (c.method === "spq_getAccount") {
           const { address } = c.params as { address: Hex };
           const top = state.blocks.at(-1)!;
@@ -203,7 +214,7 @@ test("a config change's gas is the rest of its block when nothing else is unknow
 });
 
 /** The same node with the real one's bound on an answer: above `maxBytes`, the batch is refused as a whole. */
-function boundedNode(state: { blocks: Block[] }, maxBytes: number) {
+function boundedNode(state: { blocks: Block[]; schedules?: Record<Hex, Schedule> }, maxBytes: number) {
   const fake = fakeNode(state);
   const asked: number[] = [];
   const node = { ...fake, batch: async (calls: Call[]) => {
@@ -363,4 +374,74 @@ test("a watchtower's alert: its level, the accounts that name it, the transfers 
   await syncOnce(db, node);
   assert.deepEqual((q.account(db, TOWER, 50).history as any[]).map((x) => x.alert_level), [null, 5, 4, 3]);
   assert.deepEqual([q.account(db, TOWER, 50).named_by, q.account(db, h("other"), 50).named_by], [[], [ALICE]]);
+});
+
+const T = 1_700_000_000; // block h of chain() has timestamp T + h
+const hashes = (page: { transfers: any[] }) => page.transfers.map((t) => t.hash);
+
+test("the network's delayed transfers: waiting by nearest deadline, the rest newest first, by state and page", async () => {
+  const db = openDb(":memory:");
+  const d = (tag: string, sender = ALICE) => delayed(tag, sender, BOB, "5");
+  const base = chain("a", null, [[], [d("d1"), d("d2"), d("d3")], [d("d4"), d("d5", BOB)]]);
+  // d5 keeps the node's default deadline, T + 180.
+  const state = { blocks: base, schedules: { [h("d1")]: { release_time: T + 150 }, [h("d2")]: { release_time: T + 3 }, [h("d3")]: { release_time: T + 100 }, [h("d4")]: { release_time: T + 2 } } as Record<Hex, Schedule> };
+  await syncOnce(db, fakeNode(state));
+  assert.deepEqual(hashes(q.delayedTransfers(db, "waiting", 10)), ["d4", "d2", "d3", "d1", "d5"].map(h));
+  const first = q.delayedTransfers(db, "waiting", 2);
+  assert.deepEqual(hashes(first), [h("d4"), h("d2")]);
+  const second = q.delayedTransfers(db, "waiting", 2, first.next!);
+  assert.deepEqual(hashes(second), [h("d3"), h("d1")]);
+  const third = q.delayedTransfers(db, "waiting", 2, second.next!);
+  assert.deepEqual([hashes(third), third.next], [[h("d5")], null]);
+
+  // Block 3 reaches d4 and d2: the index asks the node again, as their deadlines have passed.
+  state.schedules[h("d4")] = { state: "released", release_time: T + 2 };
+  state.schedules[h("d2")] = { state: "dropped", reason: "insufficient_funds", release_time: T + 3 };
+  const next = chain("a", base[2], [[]]);
+  next[0].releases = [{ hash: h("d4"), outcome: "released", reason: null, release_time: null }, { hash: h("d2"), outcome: "dropped", reason: null, release_time: null }];
+  state.blocks = [...base, ...next];
+  await syncOnce(db, fakeNode(state));
+  assert.deepEqual(hashes(q.delayedTransfers(db, "released", 10)), [h("d4")]);
+  const [dropped] = q.delayedTransfers(db, "dropped", 10).transfers;
+  assert.deepEqual([dropped.hash, dropped.reason, dropped.settled_height], [h("d2"), "insufficient_funds", 3]);
+  assert.deepEqual(hashes(q.delayedTransfers(db, "waiting", 10)), ["d3", "d1", "d5"].map(h));
+  const all = q.delayedTransfers(db, undefined, 3);
+  assert.deepEqual(hashes(all), ["d5", "d4", "d3"].map(h));
+  assert.deepEqual(hashes(q.delayedTransfers(db, undefined, 3, all.next!)), ["d2", "d1"].map(h));
+  const row = all.transfers[0];
+  assert.deepEqual([row.sender, row.recipient, row.amount, row.height, row.due, row.pushed], [BOB, BOB, "5", 2, T + 180, false]);
+});
+
+test("a delayed transfer's history: deadline pushed back, canceled by a config change, and both undone by a reorg", async () => {
+  const db = openDb(":memory:");
+  const change: TxBody = { ...tx("c1", BOB, ALICE, "0"), action: "change_definition", transfers: [], effect: null };
+  const base = chain("a", null, [[], [delayed("d1", ALICE, BOB, "5"), delayed("d2", BOB, ALICE, "5")]]);
+  const state = { blocks: base, schedules: { [h("d1")]: { release_time: T + 2 }, [h("d2")]: { release_time: T + 100 } } as Record<Hex, Schedule> };
+  await syncOnce(db, fakeNode(state));
+
+  // Block 2 reaches d1's deadline and, under an alert, reschedules it: blocks do not say so, the status does.
+  state.schedules[h("d1")] = { release_time: T + 50 };
+  const a = chain("a", base[1], [[], [change, delayed("d3", ALICE, BOB, "1")]]);
+  state.blocks = [...base, ...a];
+  await syncOnce(db, fakeNode(state));
+  const kinds = (tag: string) => q.delayedHistory(db, h(tag))!.events.map((e: any) => [e.kind, e.height, e.release_time ?? e.tx ?? e.outcome]);
+  // Seen at the tip the index asked at: both blocks came in one step.
+  assert.deepEqual(kinds("d1"), [["included", 1, undefined], ["deadline", 1, T + 2], ["pushed", 3, T + 50]]);
+  assert.equal(q.delayedHistory(db, h("d1"))!.pushed, true);
+  assert.deepEqual(q.delayedTransfers(db, "waiting", 10).transfers.map((t) => [t.hash, t.pushed]), [[h("d1"), true], [h("d3"), false]]);
+  assert.deepEqual(kinds("d2"), [["included", 1, undefined], ["deadline", 1, T + 100], ["canceling_change", 3, h("c1")]]);
+  assert.deepEqual(hashes(q.delayedTransfers(db, "dropped", 10)), [h("d2")]);
+  assert.deepEqual((q.transaction(db, h("d1")) as any).events.map((e: any) => e.kind), ["included", "deadline", "pushed"]);
+
+  // A heavier branch released d1 at its first deadline and holds neither the change nor d3.
+  state.schedules[h("d1")] = { state: "released", release_time: T + 2 };
+  const b = chain("b", base[1], [[], [], []]);
+  b[0].releases = [{ hash: h("d1"), outcome: "released", reason: null, release_time: null }];
+  state.blocks = [...base, ...b];
+  await syncOnce(db, fakeNode(state));
+  assert.deepEqual(kinds("d1"), [["included", 1, undefined], ["deadline", 1, T + 2], ["settled", 2, "released"]]);
+  assert.equal(q.delayedHistory(db, h("d1"))!.pushed, false);
+  assert.deepEqual(kinds("d2"), [["included", 1, undefined], ["deadline", 1, T + 100]]);
+  assert.deepEqual(hashes(q.delayedTransfers(db, undefined, 10)), [h("d2"), h("d1")]);
+  assert.equal(q.delayedHistory(db, h("d3")), null);
 });
