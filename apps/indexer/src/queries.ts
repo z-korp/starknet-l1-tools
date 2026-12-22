@@ -190,20 +190,23 @@ export const DELAYED_STATES = ["waiting", "released", "dropped"] as const;
  * The delayed transfers of the whole canonical chain, one page. Waiting ones come by nearest deadline (those the
  * node has not given one for last), cursor `due:hash`; the others, or all of them, newest first, cursor `height:position`.
  * `next` is the cursor of the following page, null on the last one.
+ * With `sender`, only that account's transfers, each with its history.
  */
-export function delayedTransfers(db: DatabaseSync, state: (typeof DELAYED_STATES)[number] | undefined, limit: number, after?: string) {
+export function delayedTransfers(db: DatabaseSync, state: (typeof DELAYED_STATES)[number] | undefined, limit: number, after?: string, sender?: string) {
   // shortcut: a state is derived per row, so a filter reads every delayed transfer; store it on sync if that grows past ~1e5.
   const waiting = state === "waiting";
   const [k1, k2] = after?.split(":") ?? [];
-  const sql = `WITH d AS (${DELAYED_ROW}) SELECT * FROM d WHERE (?1 IS NULL OR delayed = ?1) AND ${
+  const sql = `WITH d AS (${DELAYED_ROW}${sender ? " AND t.sender = ?5" : ""}) SELECT * FROM d WHERE (?1 IS NULL OR delayed = ?1) AND ${
     waiting
       ? "(?2 IS NULL OR (COALESCE(due, 9007199254740991), hash) > (?2, ?3)) ORDER BY COALESCE(due, 9007199254740991), hash"
       : "(?2 IS NULL OR (height, position) < (?2, ?3)) ORDER BY height DESC, position DESC"
   } LIMIT ?4`;
-  const rows = db.prepare(sql).all(state ?? null, k1 === undefined ? null : Number(k1), waiting ? (k2 ?? null) : Number(k2 ?? 0), limit) as Record<string, any>[];
+  const params = [state ?? null, k1 === undefined ? null : Number(k1), waiting ? (k2 ?? null) : Number(k2 ?? 0), limit, ...(sender ? [sender] : [])];
+  const rows = db.prepare(sql).all(...params) as Record<string, any>[];
   const last = rows.at(-1);
   const next = rows.length < limit || !last ? null : waiting ? `${last.due ?? 9007199254740991}:${last.hash}` : `${last.height}:${last.position}`;
-  return { transfers: rows.map((r): Record<string, any> => ({ ...r, pushed: r.first_due !== null && r.due > r.first_due })), next };
+  // One account's page also carries each transfer's history (its feed): at most `limit` of them.
+  return { transfers: rows.map((r): Record<string, any> => ({ ...r, pushed: r.first_due !== null && r.due > r.first_due, ...(sender && { events: delayedHistory(db, r.hash)?.events ?? [] }) })), next };
 }
 
 /**

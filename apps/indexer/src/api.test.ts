@@ -38,5 +38,6 @@ test("the delayed transfers list takes a known state and a cursor of its order",
   assert.equal(get("/api/delayed?limit=1000").status, 200);
   assert.equal(get(`/api/delayed?state=waiting&after=1700000000:${h(1)}`).status, 200);
   assert.equal(get("/api/delayed?state=released&after=12:3").status, 200);
-  for (const bad of ["state=paid", "state=", "after=12:3&state=waiting", `after=1:${h(1)}`, "after=1;2"]) assert.equal(get(`/api/delayed?${bad}`).status, 400, bad);
+  assert.deepEqual(get(`/api/delayed?sender=${h(1)}`).body, { transfers: [], next: null });
+  for (const bad of ["state=paid", "state=", "after=12:3&state=waiting", `after=1:${h(1)}`, "after=1;2", "sender=0x12", "sender="]) assert.equal(get(`/api/delayed?${bad}`).status, 400, bad);
 });

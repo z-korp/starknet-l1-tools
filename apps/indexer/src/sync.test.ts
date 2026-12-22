@@ -432,6 +432,7 @@ test("a delayed transfer's history: deadline pushed back, canceled by a config c
   assert.deepEqual(kinds("d2"), [["included", 1, undefined], ["deadline", 1, T + 100], ["canceling_change", 3, h("c1")]]);
   assert.deepEqual(hashes(q.delayedTransfers(db, "dropped", 10)), [h("d2")]);
   assert.deepEqual((q.transaction(db, h("d1")) as any).events.map((e: any) => e.kind), ["included", "deadline", "pushed"]);
+  assert.deepEqual(q.delayedTransfers(db, undefined, 10, undefined, ALICE).transfers.map((t) => t.hash), [h("d3"), h("d1")]);
 
   // A heavier branch released d1 at its first deadline and holds neither the change nor d3.
   state.schedules[h("d1")] = { state: "released", release_time: T + 2 };
@@ -444,4 +445,7 @@ test("a delayed transfer's history: deadline pushed back, canceled by a config c
   assert.deepEqual(kinds("d2"), [["included", 1, undefined], ["deadline", 1, T + 100]]);
   assert.deepEqual(hashes(q.delayedTransfers(db, undefined, 10)), [h("d2"), h("d1")]);
   assert.equal(q.delayedHistory(db, h("d3")), null);
+  // One account's transfers carry their history: what its feed is built from.
+  const alice = q.delayedTransfers(db, undefined, 10, undefined, ALICE).transfers;
+  assert.deepEqual(alice.map((t) => [t.hash, t.events.map((e: any) => e.kind)]), [[h("d1"), ["included", "deadline", "settled"]]]);
 });

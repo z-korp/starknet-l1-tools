@@ -70,7 +70,7 @@ npm install
 
    API: `GET /api/status`, `/api/blocks?limit=&before=`, `/api/block/:height|:hash`, `/api/tx/:hash`,
    `/api/account/:address?limit=&before=`, `/api/reorgs`, `/api/search?q=`,
-   `/api/delayed?state=waiting|released|dropped&limit=&after=` (every delayed transfer; `after` is the previous page's `next`).
+   `/api/delayed?state=waiting|released|dropped&sender=&limit=&after=` (every delayed transfer, or one account's with their history; `after` is the previous page's `next`).
 
 3. **Explorer** on http://localhost:3000:
 
@@ -114,6 +114,7 @@ docker exec -u 0 spq-devnet sh -c 'apt-get -qq update && apt-get -qq install -y 
 - Block pages request the compact target and raw Bitcoin AuxPoW proof when available.
 - Delayed transfers: waiting, released or dropped, and the current schedule when the node is reachable.
 - Every delayed transfer of the network (`/delayed`): waiting ones by nearest deadline, whether an alert pushed the deadline back, and on each transfer's page what the indexer saw of it, block by block.
+- An Atom feed per account (`/account/:address/feed`, linked and discoverable from its page) of the delayed transfers it sends: queued, pushed back, canceled, released or dropped. Any feed reader can follow it, without sign-up; it is only as timely as the reader's polling.
 - On an account's page, its rules (delays, watchtowers, guardian, a pending change) and the alerts that hold it.
 - On a watchtower's page, the accounts that name it and its past alerts; on a delayed transfer page, watcher history for context.
 

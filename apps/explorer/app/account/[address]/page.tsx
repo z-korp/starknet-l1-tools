@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { DELAYS, isHash, type Account, type Definition, type Hex } from "@zkorp/spq-client";
@@ -44,6 +45,12 @@ async function namedBy(watchtower: Hex, listed: Hex[]): Promise<Hex[]> {
   return listed.filter((_, i) => (accounts[i] as Partial<Account>).config?.in_force.watchers.includes(watchtower));
 }
 
+/** Feed readers find the account's Atom feed from the page itself. */
+export async function generateMetadata({ params }: { params: Promise<{ address: string }> }): Promise<Metadata> {
+  const address = (await params).address.toLowerCase();
+  return isHash(address) ? { alternates: { types: { "application/atom+xml": [{ url: `/account/${address}/feed`, title: "Delayed transfers (Atom)" }] } } } : {};
+}
+
 export default async function AccountPage({
   params,
   searchParams,
@@ -68,6 +75,7 @@ export default async function AccountPage({
     <>
       <section className="card">
         <h1>Account</h1>
+        <p className="note"><a href={`/account/${address}/feed`}>Atom feed</a> of the delayed transfers this account sends: any feed reader can follow it, no sign-up. It tells nothing in time by itself: a reader polls at its own pace.</p>
         <dl className="kv">
           <dt>Address</dt><dd className="mono">{address}</dd>
           {live ? (

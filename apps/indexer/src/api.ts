@@ -44,7 +44,9 @@ export function route(db: DatabaseSync, method: string, url: URL): { status: num
     const after = url.searchParams.get("after") ?? undefined;
     if (state !== undefined && !(q.DELAYED_STATES as readonly string[]).includes(state)) return { status: 400, body: { error: "bad state" } };
     if (after !== undefined && !(state === "waiting" ? /^\d{1,16}:0x[0-9a-f]{64}$/ : /^\d{1,12}:\d{1,6}$/).test(after)) return { status: 400, body: { error: "bad after" } };
-    body = q.delayedTransfers(db, state as (typeof q.DELAYED_STATES)[number] | undefined, limit, after);
+    const sender = url.searchParams.get("sender")?.toLowerCase();
+    if (sender !== undefined && !HASH.test(sender)) return { status: 400, body: { error: "bad sender" } };
+    body = q.delayedTransfers(db, state as (typeof q.DELAYED_STATES)[number] | undefined, limit, after, sender);
   }
   else if (name === "search" && !id) {
     const s = url.searchParams.get("q") ?? "";
