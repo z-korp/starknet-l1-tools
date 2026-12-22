@@ -65,6 +65,21 @@ test("the demonstration: an alert, a transfer pushed back, a cancellation, and a
   const history = await page(`${EXPLORER_URL}/tx/${suspicious}`);
   for (const text of ["Delayed transfer history", "first given by the node", "deadline pushed back to", "config change"]) assert.ok(history.includes(text), `transfer history: ${text}`);
   assert.ok((await page(`${EXPLORER_URL}/tx/${normal}`)).includes("released: the recipients were paid"), "the normal transfer's release");
-  const list = await page(`${EXPLORER_URL}/delayed?state=all`);
-  for (const text of [`/tx/${suspicious}`, `/tx/${normal}`, "pushed back"]) assert.ok(list.includes(text), `delayed transfers page: ${text}`);
+  // The devnet's own load may list newer transfers first: walk the explorer's pages (50 a page) to each one.
+  for (const [hash, state, pushed] of [[suspicious, "dropped", true], [normal, "released", false]] as const) {
+    let after = "";
+    for (let i = 0; ; i++) {
+      assert.ok(i < 40, `${hash} is not among the ${state} transfers`);
+      const p = await (await fetch(`${INDEXER_URL}/api/delayed?state=${state}&limit=50${after && `&after=${after}`}`)).json();
+      const row = p.transfers.find((t: { hash: string }) => t.hash === hash);
+      if (row) {
+        assert.equal(row.pushed, pushed, `${hash} pushed back`);
+        const list = await page(`${EXPLORER_URL}/delayed?state=${state}${after && `&after=${after}`}`);
+        assert.ok(list.includes(`/tx/${hash}`) && (!pushed || list.includes("pushed back")), `delayed transfers page: ${hash}`);
+        break;
+      }
+      assert.ok(p.next, `${hash} is not among the ${state} transfers`);
+      after = p.next;
+    }
+  }
 });
