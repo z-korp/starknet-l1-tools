@@ -275,6 +275,7 @@ async function readSchedules(db: DatabaseSync, node: Node) {
     | undefined;
   if (!head) return;
   // The last answer for each transfer, at a tip not known to be orphaned (a tip ahead of the index counts).
+  // shortcut: reads every canonical delayed transfer each step; keep a "settled" flag on sync if that grows past ~1e5.
   const rows = db
     .prepare(
       `SELECT t.hash, s.tip_height FROM txs t JOIN blocks b ON b.hash = t.block_hash
