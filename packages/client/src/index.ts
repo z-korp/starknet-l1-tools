@@ -276,9 +276,20 @@ function counter(value: unknown): number {
   return n;
 }
 
+// 817082f calls final outcomes accepted/rejected. Newer nodes use released/dropped.
+function releaseOutcome(outcome: unknown): "released" | "dropped" {
+  switch (outcome) {
+    case "accepted":
+    case "released": return "released";
+    case "rejected":
+    case "dropped": return "dropped";
+    default: throw new RangeError("Unknown release outcome: " + outcome);
+  }
+}
+
 function normalize(method: string, value: any, bodies: boolean) {
   if (value == null) return value;
-  const tip = () => ({ ...value.tip, height: counter(value.tip.height) });
+  const tip = (ref = value.tip) => ({ ...ref, height: counter(ref.height) });
   switch (method) {
     case "spq_getNetwork":
       return { ...value, network_id: counter(value.network_id), funded_accounts: counter(value.funded_accounts ?? "0"),
@@ -296,10 +307,11 @@ function normalize(method: string, value: any, bodies: boolean) {
     }
     case "spq_getTransactionStatus": {
       const i = value.inclusion, d = value.delayed;
-      if (!i) return { tip: tip(), status: "unknown" };
-      return { tip: tip(), status: "included", block_hash: i.hash, height: counter(i.height), position: i.position,
-        depth: counter(i.depth), delayed: d && { state: d.outcome === null ? "waiting" : d.outcome === "accepted" ? "released" : "dropped",
-          release_time: counter(d.release_time), reason: d.reason, block_hash: d.release_block?.hash ?? null } };
+      const at = tip(value.head ?? value.tip);
+      if (!i) return { tip: at, status: "unknown" };
+      return { tip: at, status: "included", block_hash: i.hash, height: counter(i.height), position: i.position,
+        depth: counter(i.depth), delayed: d && { state: d.outcome === null ? "waiting" : releaseOutcome(d.outcome),
+          release_time: counter(d.release_at ?? d.release_time), reason: d.reason, block_hash: d.release_block?.hash ?? null } };
     }
     case "spq_getBlock": {
       const { tx_entries: entries, ...header } = value;
@@ -311,7 +323,7 @@ function normalize(method: string, value: any, bodies: boolean) {
           action: body.action === "transfer" ? "transfers" : body.action === "change_config" ? "change_definition" : body.action,
           effect: effect ?? null, release_time: null,
         }]),
-        releases: value.releases?.map((r: any) => ({ hash: r.tx_hash, outcome: r.outcome === "accepted" ? "released" : "dropped", reason: null, release_time: null })) ?? value.releases };
+        releases: value.releases?.map((r: any) => ({ hash: r.tx_hash, outcome: releaseOutcome(r.outcome), reason: null, release_time: null })) ?? value.releases };
     }
     default: return value;
   }
