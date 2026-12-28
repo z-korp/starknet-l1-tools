@@ -120,3 +120,50 @@ test("a batch the node refuses as a whole throws the node's error", async () => 
   const client = new SpqClient("http://node/v0", { fetch: (async () => new Response(JSON.stringify(refusal))) as typeof fetch });
   await assert.rejects(client.batch([{ method: "spq_getTip" }]), (e: unknown) => isTooLarge(e) && e.message === refusal.error.message);
 });
+
+test("read release outcomes from both node versions without reporting a payment as dropped", async () => {
+  for (const [paid, dropped] of [["accepted", "rejected"], ["released", "dropped"]]) {
+    const { client } = fakeNode(r => ({ id: r.id, result: {
+      height: "9", timestamp: "42", gas_used: "0", tx_entries: [],
+      releases: [{ tx_hash: "0xab", outcome: paid }, { tx_hash: "0xcd", outcome: dropped }],
+    } }));
+    const block = await client.call("spq_getBlock", { block_id: 9, releases: true });
+    assert.deepEqual(block?.releases?.map(r => r.outcome), ["released", "dropped"]);
+  }
+});
+
+test("a status at a pinned head preserves all three delayed transfer states", async () => {
+  for (const outcome of [null, "released", "dropped"]) {
+    const { client, bodies } = fakeNode(r => ({ id: r.id, result: {
+      head: { hash: "0xaa", height: "10" },
+      inclusion: { hash: "0xbb", height: "7", depth: "4", position: 0 },
+      delayed: { release_at: "1764750120", outcome, reason: outcome === "dropped" ? "canceled" : null,
+        release_block: outcome && { hash: "0xcc", height: "9", depth: "2" } },
+    } }));
+    const s = await client.transactionStatus("0xdd", "0xaa");
+    assert.equal(bodies[0][0].params.at, "0xaa");
+    assert.ok(s.status === "included");
+    assert.deepEqual(s.tip, { hash: "0xaa", height: 10 });
+    assert.deepEqual(s.delayed, { state: outcome ?? "waiting", reason: outcome === "dropped" ? "canceled" : null,
+      release_time: 1764750120, block_hash: outcome && "0xcc" });
+  }
+});
+
+test("an unknown outcome on either read must not silently become a drop", async () => {
+  const { client } = fakeNode(r => ({ id: r.id, result: r.method === "spq_getBlock"
+    ? { height: "9", timestamp: "42", gas_used: "0", tx_entries: [], releases: [{ tx_hash: "0xcd", outcome: "other" }] }
+    : { tip: { height: "10" }, inclusion: { hash: "0xbb", height: "7", depth: "4", position: 0 },
+        delayed: { release_time: "42", outcome: "other" } } }));
+  await assert.rejects(client.call("spq_getBlock", { block_id: 9, releases: true }), /release outcome/);
+  await assert.rejects(client.transactionStatus("0xcd"), /release outcome/);
+});
+
+test("head-based statuses retain non-inclusion and immediate payment semantics", async () => {
+  const { client } = fakeNode(r => ({ id: r.id, result: { head: { hash: "0xaa", height: "10" },
+    inclusion: r.params.hash === "0xab" ? { hash: "0xbb", height: "7", depth: "4", position: 0 } : null,
+    delayed: null } }));
+  assert.deepEqual(await client.transactionStatus("0xcc"), { tip: { hash: "0xaa", height: 10 }, status: "unknown" });
+  const s = await client.transactionStatus("0xab");
+  assert.ok(s.status === "included");
+  assert.equal(s.delayed, null);
+});
